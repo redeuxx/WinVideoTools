@@ -215,12 +215,17 @@ public sealed partial class SimilarVideosPage : Page
             }
 
             var drift = double.IsNaN(DriftBox.Value) ? VideoFingerprint.DefaultMaxDrift : Math.Clamp(DriftBox.Value, 1, VideoFingerprint.MaxMaxDrift);
+            var mode = SelectedMode;
             var prints = new VideoFingerprint?[files.Count];
+            // Fingerprints of unchanged files that lack what this mode or drift needs; their other parts are kept.
+            var partial = new VideoFingerprint?[files.Count];
             for (var i = 0; i < files.Count; i++)
             {
-                if (cache.TryGetValue(files[i].FullName, out var c) && VideoFiles.IsUnchanged(files[i], c.Size, c.ModifiedUtc)
-                    && c.Print.MaxDrift == drift)
-                    prints[i] = c.Print;
+                if (cache.TryGetValue(files[i].FullName, out var c) && VideoFiles.IsUnchanged(files[i], c.Size, c.ModifiedUtc))
+                {
+                    if (c.Print.Covers(mode, drift)) prints[i] = c.Print;
+                    else partial[i] = c.Print;
+                }
             }
             var todo = Enumerable.Range(0, files.Count).Where(i => prints[i] is null).ToList();
             int done = files.Count - todo.Count, failed = 0;
@@ -235,7 +240,7 @@ public sealed partial class SimilarVideosPage : Page
                 await gate.WaitAsync(ct);
                 try
                 {
-                    prints[i] = await VideoFingerprint.ComputeAsync(ffmpeg, files[i].FullName, drift, ct);
+                    prints[i] = await VideoFingerprint.ComputeAsync(ffmpeg, files[i].FullName, drift, mode, ct, partial[i]);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -257,7 +262,7 @@ public sealed partial class SimilarVideosPage : Page
             SummaryText.Text = $"Comparing {readable.Count:N0} videos...";
             OverallProgress.IsIndeterminate = true;
             List<List<int>> groups;
-            try { groups = await Task.Run(() => VideoFingerprint.Group(readable.Select(i => prints[i]!).ToList()), ct); }
+            try { groups = await Task.Run(() => VideoFingerprint.Group(readable.Select(i => prints[i]!).ToList(), mode, ct), ct); }
             finally { OverallProgress.IsIndeterminate = false; }
             foreach (var indexes in groups)
             {
@@ -461,6 +466,14 @@ public sealed partial class SimilarVideosPage : Page
 
     // STATE
 
+    private MatchMode SelectedMode => (MatchMode)Math.Max(0, ModeBox.SelectedIndex);
+
+    // Fires once while the XAML loads, before SetBusy has run.
+    private void ModeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DriftBox is not null) DriftBox.IsEnabled = !_busy && SelectedMode != MatchMode.Thorough;
+    }
+
     private void SetBusy(bool busy)
     {
         _busy = busy;
@@ -468,7 +481,8 @@ public sealed partial class SimilarVideosPage : Page
         ScanButton.Content = scanning ? "Cancel" : "Scan";
         ScanButton.IsEnabled = scanning || (!busy && _folders.Count > 0);
         RefreshButton.IsEnabled = !busy && _folders.Count > 0;
-        FolderList.IsEnabled = AddFolderButton.IsEnabled = RecurseBox.IsEnabled = ParallelBox.IsEnabled = DriftBox.IsEnabled = !busy;
+        FolderList.IsEnabled = AddFolderButton.IsEnabled = RecurseBox.IsEnabled = ParallelBox.IsEnabled = ModeBox.IsEnabled = !busy;
+        DriftBox.IsEnabled = !busy && SelectedMode != MatchMode.Thorough;
         NoFoldersText.Visibility = _folders.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         Results.IsEnabled = !busy;
         OverallProgress.Visibility = scanning ? Visibility.Visible : Visibility.Collapsed;

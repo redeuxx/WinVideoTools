@@ -35,9 +35,15 @@ Select a file to see the FFmpeg log for it. You can also:
 
 ### Similar Videos
 
-Add one or more folders and click **Scan**. The tool fingerprints short bursts of frames sampled through each video, then groups videos that look alike. It still finds copies that were re-encoded, resized, letterboxed, put in a different container, or trimmed by a few seconds. It won't find clips cut from the middle of a longer video, or copies that are mirrored or heavily cropped.
+Add one or more folders and click **Scan**. The tool fingerprints each video, then groups videos that look alike. **Match** picks how:
 
-**Max drift** sets how far apart in time the same moment can be in two copies. Higher values catch more trimmed copies, but scans are slower and more unrelated videos may be matched.
+- **Quick** fingerprints short bursts of frames sampled through each video. It finds copies of the same edit that were re-encoded, resized, letterboxed, put in a different container, or trimmed by a few seconds.
+- **Thorough** reads each whole file and compares keyframes through it. It also finds different edits of a video, such as a re-release with the intro cut, scenes removed or a mild crop. It is slower, and skips videos shorter than about a minute.
+- **Both** runs the two and groups videos that either one matches.
+
+Neither finds copies that are mirrored or heavily cropped.
+
+**Max drift** sets how far apart in time the same moment can be in two copies, for Quick matching. Higher values catch more trimmed copies, but scans are slower and more unrelated videos may be matched.
 
 **Select all but best copy** keeps the highest-resolution file in each group (the smallest one if resolutions tie) and selects the rest so you can remove them.
 

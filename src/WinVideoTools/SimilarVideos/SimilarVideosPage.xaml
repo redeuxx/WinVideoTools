@@ -50,8 +50,15 @@
         <app:WrapPanel Grid.Row="2" HorizontalSpacing="16">
             <CheckBox x:Name="RecurseBox" Content="Include subfolders" IsChecked="True" VerticalAlignment="Center" />
             <NumberBox x:Name="ParallelBox" Header="Files at once" Minimum="1" Maximum="32" SpinButtonPlacementMode="Inline" Width="160" />
+            <ComboBox x:Name="ModeBox" Header="Match" SelectedIndex="0" Width="220" SelectionChanged="ModeBox_SelectionChanged"
+                      ToolTipService.ToolTip="Quick samples a few moments and finds re-encoded, resized or letterboxed copies of the same edit. Thorough reads each whole file and finds different edits of a video, such as re-releases with the intro cut, scenes removed or a mild crop, but skips videos shorter than about a minute. Both runs the two and reports either kind of match.">
+                <!-- Order matches the MatchMode enum. -->
+                <x:String>Quick (same edit)</x:String>
+                <x:String>Thorough (different edits, slower)</x:String>
+                <x:String>Both</x:String>
+            </ComboBox>
             <NumberBox x:Name="DriftBox" Header="Max drift (seconds)" Minimum="1" SpinButtonPlacementMode="Inline" Width="160"
-                       ToolTipService.ToolTip="How far apart in time the same moment may be in two copies, for example when one has a few seconds cut from the start. Higher values scan slower and may match more unrelated videos." />
+                       ToolTipService.ToolTip="How far apart in time the same moment may be in two copies, for example when one has a few seconds cut from the start. Higher values scan slower and may match more unrelated videos. Not used by Thorough matching." />
             <Button x:Name="ScanButton" Content="Scan" Style="{StaticResource AccentButtonStyle}" Click="Scan_Click" VerticalAlignment="Bottom" />
             <Button x:Name="RefreshButton" Click="Refresh_Click" IsEnabled="False" VerticalAlignment="Bottom" AutomationProperties.Name="Refresh"
                     ToolTipService.ToolTip="Re-list the folders and process only new or changed files (F5)">

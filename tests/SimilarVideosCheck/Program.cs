@@ -49,22 +49,43 @@ Ffmpeg("-i", P("a.mp4"), "-vf", "pad=640:400:0:0:black", "-c:v", "libx264", P("a
 Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=90:size=640x360:rate=25", "-c:v", "libx264", P("a longer.mp4"));
 Ffmpeg("-f", "lavfi", "-i", "color=black:duration=30:size=640x360:rate=25", "-c:v", "libx264", P("black.mp4"));
 Ffmpeg("-f", "lavfi", "-i", "color=black:duration=30:size=640x360:rate=25", "-c:v", "libx264", "-crf", "40", P("black2.mp4"));
+// A re-edit for Thorough: intro and a middle scene cut, mildly cropped. Keyframes every second so the timelines are dense.
+Ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=320x180:rate=25", "-t", "120", "-c:v", "libx264", "-g", "25", P("c.mp4"));
+Ffmpeg("-ss", "20", "-i", P("c.mp4"), "-vf", "select=not(between(t\\,60\\,75)),setpts=N/FRAME_RATE/TB,crop=iw*0.94:ih*0.94",
+       "-c:v", "libx264", "-g", "25", P("c edit.mp4"));
+Ffmpeg("-f", "lavfi", "-i", "life=size=320x180:rate=25:seed=1:mold=10:ratio=0.1", "-t", "120", "-c:v", "libx264", "-g", "25", P("d.mp4"));
 
-string[] names = ["a.mp4", "a small.mkv", "a trimmed.mp4", "a boxed.mp4", "a bottom bar.mkv", "b.mp4", "a longer.mp4", "black.mp4", "black2.mp4"];
+string[] names = ["a.mp4", "a small.mkv", "a trimmed.mp4", "a boxed.mp4", "a bottom bar.mkv", "b.mp4", "a longer.mp4", "black.mp4", "black2.mp4",
+                  "c.mp4", "c edit.mp4", "d.mp4"];
 var prints = new List<VideoFingerprint>();
 foreach (var n in names)
 {
-    var fp = await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, CancellationToken.None);
-    Console.WriteLine($"      {n,-15} {fp.Width}x{fp.Height} {fp.Duration:0.0}s {fp.Samples.Length} samples");
+    var fp = await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, MatchMode.Both, CancellationToken.None);
+    Console.WriteLine($"      {n,-15} {fp.Width}x{fp.Height} {fp.Duration:0.0}s {fp.Samples.Length} samples {fp.Timeline!.Length} keyframes");
     prints.Add(fp);
 }
 
-var groups = VideoFingerprint.Group(prints)
-    .Select(g => string.Join(", ", g.Select(i => names[i]).Order()))
-    .ToList();
-Console.WriteLine("      groups: " + string.Join(" | ", groups));
-Check(groups.Count == 1 && groups[0] == "a bottom bar.mkv, a boxed.mp4, a small.mkv, a trimmed.mp4, a.mp4",
-      "only re-encoded, resized, trimmed and letterboxed copies grouped");
+List<string> Groups(MatchMode mode)
+{
+    var groups = VideoFingerprint.Group(prints, mode, CancellationToken.None)
+        .Select(g => string.Join(", ", g.Select(i => names[i]).Order()))
+        .Order()
+        .ToList();
+    Console.WriteLine($"      {mode} groups: " + string.Join(" | ", groups));
+    return groups;
+}
+const string aCopies = "a bottom bar.mkv, a boxed.mp4, a small.mkv, a trimmed.mp4, a.mp4";
+Check(Groups(MatchMode.Quick) is [aCopies], "Quick: only re-encoded, resized, trimmed and letterboxed copies grouped");
+Check(Groups(MatchMode.Thorough) is ["c edit.mp4, c.mp4"], "Thorough: re-edit grouped, sparse 30 s timelines too short to judge");
+Check(Groups(MatchMode.Both) is [aCopies, "c edit.mp4, c.mp4"], "Both: either kind of match grouped");
+Check(prints[0].Covers(MatchMode.Quick, VideoFingerprint.DefaultMaxDrift) && !prints[0].Covers(MatchMode.Quick, 2)
+      && prints[0].Covers(MatchMode.Thorough, 2), "a Both fingerprint covers either mode; bursts only at their drift");
+var redrift = await VideoFingerprint.ComputeAsync(ffmpeg, P(names[0]), 2, MatchMode.Quick, CancellationToken.None, prints[0]);
+Check(redrift.Covers(MatchMode.Both, 2) && ReferenceEquals(redrift.Timeline, prints[0].Timeline),
+      "new drift retakes bursts and keeps the timeline");
+var thorough = await VideoFingerprint.ComputeAsync(ffmpeg, P(names[0]), 2, MatchMode.Thorough, CancellationToken.None, prints[0]);
+Check(thorough.Covers(MatchMode.Both, VideoFingerprint.DefaultMaxDrift) && !thorough.Covers(MatchMode.Quick, 2),
+      "Thorough keeps earlier bursts at their own drift");
 
 // DETAILS
 Check(prints[0].Codec == "h264", "codec read from stream info");
@@ -75,7 +96,7 @@ Check(jpeg is [0xFF, 0xD8, ..], "screenshot is a JPEG");
 var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 try
 {
-    await VideoFingerprint.ComputeAsync(ffmpeg, P("a longer.mp4"), VideoFingerprint.DefaultMaxDrift, cts.Token);
+    await VideoFingerprint.ComputeAsync(ffmpeg, P("a longer.mp4"), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, cts.Token);
     Check(false, "cancellation throws");
 }
 catch (OperationCanceledException)

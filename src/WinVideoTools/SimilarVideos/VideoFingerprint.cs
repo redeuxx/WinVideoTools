@@ -7,10 +7,22 @@ using WinVideoTools.VideoVerifier;
 
 namespace WinVideoTools.SimilarVideos;
 
+/// <summary>How a scan decides two videos are the same. The order matches the items of the page's Match box.</summary>
+public enum MatchMode
+{
+    /// <summary>Bursts at fixed points: same edit, re-encoded, resized, letterboxed or slightly trimmed.</summary>
+    Quick,
+    /// <summary>Keyframes through the whole video: also different edits, cut intros, and clips of a longer video.</summary>
+    Thorough,
+    /// <summary>Either of the above.</summary>
+    Both,
+}
+
 /// <summary>
-/// A cheap perceptual fingerprint: 64-bit difference hashes of short bursts of frames sampled evenly through the video.
-/// Black bars are cropped first, so it survives re-encoding, resizing, container changes, letterboxing and
-/// small trims. Does not detect clips cut from inside a longer video, mirrored or heavily cropped copies.
+/// A perceptual fingerprint built from 64-bit difference hashes of frames, with black bars cropped first.
+/// Quick: short bursts sampled evenly through the video, so it survives re-encoding, resizing, container changes,
+/// letterboxing and small trims. Thorough: a keyframe timeline, matched by runs of frames at a steady time offset,
+/// which also survives cut or rearranged scenes and mild crops. Neither detects mirrored or heavily cropped copies.
 /// </summary>
 public sealed partial record VideoFingerprint(double Duration, int Width, int Height, string Codec, ulong[][] Samples)
 {
@@ -25,6 +37,24 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
 
     /// <summary>Video stream bit rate in kb/s as the container reports it; 0 when it does not (MKV, WebM).</summary>
     public int VideoBitrate { get; init; }
+
+    /// <summary>Keyframe hashes by time in seconds, for Thorough matching; null when not computed.</summary>
+    public (double Time, ulong Hash)[]? Timeline { get; init; }
+
+    // Keyframes closer together than this are skipped, so videos with frequent keyframes stay cheap to compare.
+    private const int TimelineSpacing = 4;
+    // Two matched keyframes agree when their times in both videos moved apart by the same amount, give or take this.
+    // Loose, because keyframes of different encodes rarely land on the same moment.
+    private const double OffsetTolerance = 15;
+    // Share of the sparser timeline's keyframes that must sit in such agreeing runs. Unrelated videos, even from
+    // the same studio and sets, measured below 0.07; re-releases with cut intros and mild crops 0.25 to 0.7.
+    private const double MinTimelineFraction = 0.2;
+    private const int MinTimelineMatches = 8;
+
+    /// <summary>True when this fingerprint holds what <paramref name="mode"/> compares, so a scan can reuse it.</summary>
+    public bool Covers(MatchMode mode, double maxDrift) =>
+        (mode == MatchMode.Thorough || Samples.Length == SampleCount && MaxDrift == maxDrift)
+        && (mode == MatchMode.Quick || Timeline is not null);
 
     // Bits (of 64) two frame hashes may differ by and still count as the same picture.
     private const int MaxFrameDistance = 10;
@@ -51,7 +81,13 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
     [GeneratedRegex(@", (\d+) kb/s")]
     private static partial Regex StreamBitrate();
 
-    public static async Task<VideoFingerprint> ComputeAsync(string ffmpegPath, string file, double maxDrift, CancellationToken ct)
+    [GeneratedRegex(@"Parsed_showinfo.*? n:\s*(\d+) .*?pts_time:(-?[\d.]+)")]
+    private static partial Regex ShowinfoLine();
+
+    /// <param name="reuse">An earlier fingerprint of the same unchanged file. Its bursts (when taken at this drift) and its
+    /// timeline are kept, so switching mode or drift computes only what is missing rather than reading the whole file again.</param>
+    public static async Task<VideoFingerprint> ComputeAsync(string ffmpegPath, string file, double maxDrift, MatchMode mode, CancellationToken ct,
+        VideoFingerprint? reuse = null)
     {
         maxDrift = Math.Clamp(maxDrift, 0.1, MaxMaxDrift);
         // With no output ffmpeg just prints the input info and exits non-zero; that is expected.
@@ -74,7 +110,14 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
 
         const int frameSize = GrabSize * GrabSize;
         var samples = new List<ulong[]>(SampleCount);
-        for (var i = 0; i < SampleCount; i++)
+        // Thorough needs no bursts, but keeps any earlier ones, with the drift they were taken at, for a later Quick scan.
+        var keepBursts = mode == MatchMode.Thorough || reuse?.Covers(MatchMode.Quick, maxDrift) == true;
+        if (keepBursts)
+        {
+            samples.AddRange(reuse?.Samples ?? []);
+            maxDrift = reuse?.MaxDrift ?? maxDrift;
+        }
+        for (var i = 0; i < (keepBursts ? 0 : SampleCount); i++)
         {
             var start = Math.Max(0, duration * (i + 0.5) / SampleCount - maxDrift);
             // -ss before -i seeks by keyframe then decodes forward, so only a few seconds are read.
@@ -92,7 +135,44 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
             // Kept even when empty (all flat frames), so sample i is the same moment in every fingerprint.
             samples.Add(burst);
         }
-        return new VideoFingerprint(duration, width, height, codec, [.. samples]) { MaxDrift = maxDrift, VideoBitrate = bitrate };
+        var timeline = reuse?.Timeline;
+        if (timeline is null && mode != MatchMode.Quick)
+        {
+            // In Both, a file with no readable keyframes still matches on bursts; Covers stays false, so a refresh retries the timeline.
+            // Thorough has nothing else to match on, so there the file counts as unreadable.
+            try { timeline = await TimelineAsync(ffmpegPath, file, ct).ConfigureAwait(false); }
+            catch (InvalidDataException) when (mode == MatchMode.Both && samples.Count == SampleCount) { }
+        }
+        return new VideoFingerprint(duration, width, height, codec, [.. samples]) { MaxDrift = maxDrift, VideoBitrate = bitrate, Timeline = timeline };
+    }
+
+    /// <summary>
+    /// Hashes keyframes through the whole video, at most one per <see cref="TimelineSpacing"/> seconds. Every other
+    /// frame is skipped undecoded, so this costs about one read of the file rather than a full decode.
+    /// </summary>
+    private static async Task<(double Time, ulong Hash)[]> TimelineAsync(string ffmpegPath, string file, CancellationToken ct)
+    {
+        const int frameSize = GrabSize * GrabSize;
+        var (frames, info) = await RunFfmpegAsync(ffmpegPath,
+        [
+            "-skip_frame", "nokey", "-i", "file:" + file, "-map", "0:v:0",
+            // rawvideo carries no timestamps; showinfo logs each kept frame's number and time at the default log level.
+            "-vf", $@"select=isnan(prev_selected_t)+gte(t-prev_selected_t\,{TimelineSpacing}),showinfo,scale={GrabSize}:{GrabSize}:flags=area,format=gray",
+            // Without passthrough, rawvideo output would repeat frames to fill a constant frame rate.
+            "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1",
+        ], ct).ConfigureAwait(false);
+        // Even an all-black video yields frames (which hash to nothing), so none at all means ffmpeg failed. Thrown, so the
+        // scan counts the file as unreadable and a refresh retries it, rather than caching a timeline that never matches.
+        if (frames.Length < frameSize)
+            throw new InvalidDataException(info.Trim() is { Length: > 0 } e ? e.Split('\n')[^1].Trim() : "No keyframes decoded.");
+        var times = new Dictionary<int, double>();
+        foreach (Match m in ShowinfoLine().Matches(info))
+            times[int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture)] = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+        var timeline = new List<(double, ulong)>();
+        for (var f = 0; f < frames.Length / frameSize; f++)
+            if (times.TryGetValue(f, out var t) && DHash(CropAndShrink(frames.AsSpan(f * frameSize, frameSize))) is { } hash)
+                timeline.Add((t, hash));
+        return [.. timeline];
     }
 
     /// <summary>A JPEG of the frame at <paramref name="at"/> seconds, scaled down to at most 960 pixels wide.</summary>
@@ -168,7 +248,14 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
 
     private static double DurationTolerance(double longer) => Math.Max(MinDurationToleranceSeconds, longer * DurationToleranceFraction);
 
-    public bool IsSimilarTo(VideoFingerprint other)
+    public bool IsSimilarTo(VideoFingerprint other, MatchMode mode) => mode switch
+    {
+        MatchMode.Quick => BurstsMatch(other),
+        MatchMode.Thorough => TimelinesMatch(other),
+        _ => BurstsMatch(other) || TimelinesMatch(other),
+    };
+
+    private bool BurstsMatch(VideoFingerprint other)
     {
         if (Math.Abs(Duration - other.Duration) > DurationTolerance(Math.Max(Duration, other.Duration))) return false;
 
@@ -184,8 +271,51 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
         return matches >= MinMatches && matches >= usable.Count * MinMatchFraction;
     }
 
+    /// <summary>
+    /// Finds, for each keyframe of the sparser timeline, the closest keyframe anywhere in the other. A match counts
+    /// only when a neighboring keyframe matched at nearly the same time offset, so it is part of a shared run of
+    /// footage; unrelated videos from the same sets match single frames, but at scattered offsets.
+    /// </summary>
+    private bool TimelinesMatch(VideoFingerprint other)
+    {
+        if (Timeline is not { } mine || other.Timeline is not { } theirs) return false;
+        var (q, o) = mine.Length <= theirs.Length ? (mine, theirs) : (theirs, mine);
+        if (q.Length < MinTimelineMatches) return false;
+
+        // Time in o of each query keyframe's best match; NaN when none is close enough.
+        var at = new double[q.Length];
+        for (var i = 0; i < q.Length; i++)
+        {
+            var (best, time) = (MaxFrameDistance + 1, double.NaN);
+            foreach (var f in o)
+            {
+                var d = BitOperations.PopCount(q[i].Hash ^ f.Hash);
+                if (d < best) (best, time) = (d, f.Time);
+            }
+            at[i] = time;
+        }
+
+        var supported = 0;
+        for (var i = 0; i < q.Length; i++)
+        {
+            if (double.IsNaN(at[i])) continue;
+            for (var k = Math.Max(0, i - 2); k <= Math.Min(q.Length - 1, i + 2); k++)
+            {
+                if (k == i || double.IsNaN(at[k])) continue;
+                double dq = q[k].Time - q[i].Time, dOther = at[k] - at[i];
+                // The other video must move forward too: a static shot matching one frame over and over is not a run.
+                if (Math.Abs(dOther - dq) <= OffsetTolerance && dOther * dq > 0)
+                {
+                    supported++;
+                    break;
+                }
+            }
+        }
+        return supported >= MinTimelineMatches && supported >= q.Length * MinTimelineFraction;
+    }
+
     /// <summary>Indexes of similar fingerprints grouped transitively; files with no match are left out.</summary>
-    public static List<List<int>> Group(IReadOnlyList<VideoFingerprint> prints)
+    public static List<List<int>> Group(IReadOnlyList<VideoFingerprint> prints, MatchMode mode, CancellationToken ct)
     {
         var parent = Enumerable.Range(0, prints.Count).ToArray();
         int Root(int i)
@@ -194,17 +324,21 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
             return i;
         }
 
-        // Sorted by duration, each file only needs comparing with the few after it within tolerance.
+        // Sorted by duration, Quick only needs to compare each file with the few after it within tolerance.
+        // Thorough compares every pair.
+        // All pairs times keyframes squared: about 1 s per 200 files of 30 minutes. Index the hashes if libraries get huge.
         var order = Enumerable.Range(0, prints.Count).OrderBy(i => prints[i].Duration).ToArray();
-        for (var a = 0; a < order.Length; a++)
+        var similar = new System.Collections.Concurrent.ConcurrentBag<(int, int)>();
+        Parallel.For(0, order.Length, new ParallelOptions { CancellationToken = ct }, a =>
         {
             for (var b = a + 1; b < order.Length; b++)
             {
                 var (pa, pb) = (prints[order[a]], prints[order[b]]);
-                if (pb.Duration - pa.Duration > DurationTolerance(pb.Duration)) break;
-                if (pa.IsSimilarTo(pb)) parent[Root(order[a])] = Root(order[b]);
+                if (mode == MatchMode.Quick && pb.Duration - pa.Duration > DurationTolerance(pb.Duration)) break;
+                if (pa.IsSimilarTo(pb, mode)) similar.Add((order[a], order[b]));
             }
-        }
+        });
+        foreach (var (a, b) in similar) parent[Root(a)] = Root(b);
 
         return Enumerable.Range(0, prints.Count)
             .GroupBy(Root)

@@ -21,7 +21,7 @@ public sealed class ConvertStats
     public long InputBytes { get; set; }
     public long OutputBytes { get; set; }
 
-    /// <summary>Sources deleted after a smaller output, and the disk space that gave back.</summary>
+    /// <summary>Sources deleted after a conversion (any size under Replace original), and the disk space that gave back.</summary>
     public int OriginalsDeleted { get; set; }
     public long FreedBytes { get; set; }
 

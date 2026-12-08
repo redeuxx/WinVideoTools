@@ -65,6 +65,13 @@
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Text="Permanently deletes the source after a full-length conversion that saved space. You confirm it each time you convert." />
                 </StackPanel>
+                <StackPanel Spacing="4">
+                    <CheckBox x:Name="ReplaceOriginalBox" Content="Always replace original with output"
+                              Checked="Setting_Changed" Unchecked="Setting_Changed" />
+                    <TextBlock Margin="28,0,0,0" TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Text="Keeps every output, even one larger than the source, and permanently deletes the source after a full-length conversion. Turns off the two options above. You confirm it each time you convert." />
+                </StackPanel>
             </StackPanel>
         </ContentDialog>
 

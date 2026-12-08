@@ -13,7 +13,8 @@ public sealed record SourceStream(int Index, string Kind, string Language, strin
 public sealed record SourceInfo(double Duration, List<SourceStream> Streams);
 
 // Notes are choices made for this file, such as a fallback audio track or a skipped subtitle.
-public sealed record ConvertResult(bool Success, string Summary, string Log, IReadOnlyList<string> Notes);
+/// <summary>LengthChecked: the output was measured against a known source duration, so it is known to be full length.</summary>
+public sealed record ConvertResult(bool Success, string Summary, string Log, IReadOnlyList<string> Notes, bool LengthChecked = false);
 
 /// <summary>
 /// Translates a HandBrake preset into an ffmpeg command line and runs it. HandBrake has its own
@@ -47,6 +48,56 @@ public static partial class PresetConverter
     /// <summary>Whether a file skipped in an earlier run would be skipped again under the current options, so it needs no probe.</summary>
     internal static bool StillSkipped(bool skippedUpTo1080p, bool skipHevc, bool onlyUpTo1080p) =>
         skipHevc && (!onlyUpTo1080p || skippedUpTo1080p);
+
+    /// <summary>
+    /// After a successful conversion: drop an output that grew, or delete a source that shrank. replaceOriginal deletes
+    /// the source whatever the sizes and overrides the other two, so callers pass it only for an output
+    /// ConvertAsync checked to be full length.
+    /// </summary>
+    /// <returns>What was done with the two files, for the Decision column, and where the output ended up.</returns>
+    internal static (string Decision, string Output) ApplySizeRules(string source, string output, long inSize, long outSize,
+        bool deleteLarger, bool deleteOriginal, bool replaceOriginal)
+    {
+        var deleted = "Original deleted: output is smaller";
+        try
+        {
+            if (replaceOriginal)
+            {
+                File.Delete(source);
+                deleted = outSize > inSize ? "Original replaced: output is larger" : outSize < inSize ? "Original replaced: output is smaller" : "Original replaced: same size";
+            }
+            else if (outSize > inSize)
+            {
+                if (!deleteLarger) return ("Kept both; output is larger", output);
+                File.Delete(output);
+                return ("Output deleted: larger than original", output);
+            }
+            else if (outSize < inSize)
+            {
+                if (!deleteOriginal) return ("Kept both", output);
+                File.Delete(source);
+            }
+            else return ("Kept both; same size", output);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ($"Kept both; could not delete {(outSize > inSize && !replaceOriginal ? "output" : "original")}: {ex.Message}", output);
+        }
+
+        // OutputPathFor numbered the output only because the source held its name; with the source gone, take the name back.
+        var wanted = Path.Combine(Path.GetDirectoryName(output)!, Path.GetFileNameWithoutExtension(source) + Path.GetExtension(output));
+        if (!string.Equals(Path.GetFullPath(wanted), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
+            return (deleted, output);
+        try
+        {
+            File.Move(output, source);
+            return ($"{deleted}; output renamed to original name", source);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ($"{deleted}; could not rename output: {ex.Message}", output);
+        }
+    }
 
     /// <summary>Reads the stream list and duration ffmpeg prints for an input.</summary>
     internal static SourceInfo ParseInfo(string stderr)
@@ -615,7 +666,7 @@ public static partial class PresetConverter
             File.Move(partial, output, overwrite: false);
             ok = true;
             var time = TimeSpan.FromSeconds(Math.Round(started.Elapsed.TotalSeconds));
-            return new ConvertResult(true, $"converted in {time:g}", text, notes);
+            return new ConvertResult(true, $"converted in {time:g}", text, notes, src.Duration > 0);
         }
         finally
         {

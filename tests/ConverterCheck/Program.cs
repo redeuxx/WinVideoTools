@@ -92,6 +92,10 @@ Check("session without options reads as null options", session.Options is null);
 var opts = new ConvertOptions("default", dir, false, true, true, true, true, false);
 new ConvertSession([], [], opts).Write(P("opts.json"));
 Check("session options round-trip", ConvertSession.Read(P("opts.json")).Options == opts);
+new ConvertSession([], [], opts with { ReplaceOriginal = true }).Write(P("opts.json"));
+Check("replace original round-trips", ConvertSession.Read(P("opts.json")).Options is { ReplaceOriginal: true });
+File.WriteAllText(P("oldopts.json"), """{ "Folders": [], "Items": [], "Options": { "Preset": "p", "SameFolder": true, "DeleteOriginal": true } }""");
+Check("older options read as not replacing", ConvertSession.Read(P("oldopts.json")).Options is { ReplaceOriginal: false, DeleteOriginal: true });
 new ConvertSession([], [], opts with { OutputFolder = "relative" }).Write(P("opts.json"));
 new ConvertSession([dir + "\0x"], [
     new SessionItem(P("nul\0.mkv"), 1, ConvertStatus.Queued, "", "", "", null, null, null, false),
@@ -106,6 +110,36 @@ new ConvertSession([], [new SessionItem(P("s.mkv"), 1, ConvertStatus.Skipped, "S
 Check("1080p skip round-trips", ConvertSession.Read(P("skip.json")).Items[0] is { Status: ConvertStatus.Skipped, SkippedUpTo1080p: true });
 File.WriteAllText(P("old.json"), $$"""{ "Folders": [], "Items": [ { "Path": {{JsonSerializer.Serialize(P("s.mkv"))}}, "Status": "Skipped" } ] }""");
 Check("older session reads as not known 1080p", ConvertSession.Read(P("old.json")).Items[0] is { Status: ConvertStatus.Skipped, SkippedUpTo1080p: false });
+
+// SIZE RULES
+
+// Source "src.mkv" and output "src (1).mkv" in one folder, as OutputPathFor names an output saved next to its source.
+(string Decision, string Output, bool Src, bool Out) Rules(long inSize, long outSize, bool deleteLarger, bool deleteOriginal, bool replace)
+{
+    var rd = Directory.CreateDirectory(P("rules-" + Guid.NewGuid().ToString("N"))).FullName;
+    string src = Path.Combine(rd, "src.mkv"), outp = Path.Combine(rd, "src (1).mkv");
+    File.WriteAllText(src, "s");
+    File.WriteAllText(outp, "o");
+    var (d, o) = PresetConverter.ApplySizeRules(src, outp, inSize, outSize, deleteLarger, deleteOriginal, replace);
+    return (d, o, File.Exists(src) && File.ReadAllText(src) == "s", File.Exists(o) && File.ReadAllText(o) == "o");
+}
+Check("larger output kept by default", Rules(1, 2, false, false, false) is { Src: true, Out: true, Decision: "Kept both; output is larger" });
+Check("larger output deleted when asked", Rules(1, 2, true, true, false) is { Src: true, Out: false, Decision: "Output deleted: larger than original" });
+Check("smaller output replaces original when asked", Rules(2, 1, false, true, false) is { Src: false, Out: true } r1 && r1.Output.EndsWith("src.mkv"));
+Check("replace keeps larger output despite delete-larger", Rules(1, 2, true, false, true) is { Src: false, Out: true, Decision: "Original replaced: output is larger; output renamed to original name" } r2 && r2.Output.EndsWith("src.mkv"));
+var otherDir = Directory.CreateDirectory(P("rules-other")).FullName;
+File.WriteAllText(P("keep.mkv"), "s");
+File.WriteAllText(Path.Combine(otherDir, "keep.mkv"), "o");
+Check("replace into another folder keeps the output where it is",
+    PresetConverter.ApplySizeRules(P("keep.mkv"), Path.Combine(otherDir, "keep.mkv"), 1, 2, false, false, true) == ("Original replaced: output is larger", Path.Combine(otherDir, "keep.mkv"))
+    && !File.Exists(P("keep.mkv")) && File.Exists(Path.Combine(otherDir, "keep.mkv")));
+File.WriteAllText(P("locked.mkv"), "s");
+File.WriteAllText(P("locked (1).mkv"), "o");
+using (File.Open(P("locked.mkv"), FileMode.Open, FileAccess.Read, FileShare.Read))
+    Check("replace keeps both when the source cannot be deleted",
+        PresetConverter.ApplySizeRules(P("locked.mkv"), P("locked (1).mkv"), 1, 2, false, false, true).Decision.StartsWith("Kept both; could not delete original")
+        && File.Exists(P("locked.mkv")) && File.Exists(P("locked (1).mkv")));
+Check("replace also on same size", Rules(1, 1, false, false, true) is { Src: false, Out: true, Decision: "Original replaced: same size; output renamed to original name" });
 
 // HISTORY
 

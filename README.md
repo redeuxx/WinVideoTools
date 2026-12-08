@@ -50,6 +50,7 @@ Under **Options** you can:
 - Skip files that are already HEVC (H.265).
 - Delete the output if it ended up larger than the original.
 - Delete the original if the output is smaller. You have to confirm this each time you convert.
+- Always replace the original with the output, even when the output is larger. This turns off the two delete options above, and you have to confirm it each time you convert.
 
 You can also pause the queue after the current file, or have Windows shut down when the queue finishes (after a 60-second countdown you can cancel).
 

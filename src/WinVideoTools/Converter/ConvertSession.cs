@@ -14,10 +14,10 @@ public sealed record SessionItem(string Path, long InputSize, ConvertStatus Stat
 
 /// <summary>
 /// The preset and options a queue converts with. "Shut down when finished" is left out on purpose,
-/// so a reopened session never shuts the machine down unasked.
+/// so a reopened session never shuts the machine down unasked. ReplaceOriginal is false in sessions saved before it existed.
 /// </summary>
 public sealed record ConvertOptions(string? Preset, string? OutputFolder, bool SameFolder, bool SkipHevc, bool SkipHevcUpTo1080p,
-    bool DeleteLarger, bool DeleteOriginal, bool AutoScroll);
+    bool DeleteLarger, bool DeleteOriginal, bool AutoScroll, bool ReplaceOriginal = false);
 
 /// <summary>
 /// A saved convert queue. Folders are the ones files were added from, so a rescan can pick up videos
@@ -37,7 +37,7 @@ public sealed record ConvertSession(List<string> Folders, List<SessionItem> Item
 
     /// <summary>
     /// Reads a session file. It may have been edited or come from elsewhere, so only absolute video paths
-    /// are kept; later actions open and delete these paths. A saved "Delete original" is still confirmed
+    /// are kept; later actions open and delete these paths. A saved "Delete original" or "Replace original" is still confirmed
     /// at every Convert. A file that was converting when saved is queued
     /// again, and an output that has since gone is forgotten.
     /// </summary>

@@ -22,9 +22,9 @@ public sealed partial class ConverterPage : Page
     private bool _settingsLoaded;
 
     // SameFolder is null in files saved before the checkbox existed, when an empty folder meant "next to source".
-    // "Shut down when finished" is deliberately not remembered. "Delete original" is, but Convert confirms it every run.
+    // "Shut down when finished" is deliberately not remembered. "Delete original" and "Replace original" are, but Convert confirms them every run.
     private sealed record Settings(string OutputFolder, bool? SameFolder, bool DeleteLarger = false, bool SkipHevc = false, bool SkipHevcUpTo1080p = false, bool AutoScroll = true,
-        bool Autosave = false, string? SessionPath = null, string? Preset = null, bool DeleteOriginal = false);
+        bool Autosave = false, string? SessionPath = null, string? Preset = null, bool DeleteOriginal = false, bool ReplaceOriginal = false);
     private CancellationTokenSource? _cts;
     // Folders files were added from, for Rescan; saved with the session.
     private readonly List<string> _folders = [];
@@ -100,7 +100,7 @@ public sealed partial class ConverterPage : Page
         var settings = LoadSettings();
         LoadPresets(settings.Preset);
         ApplyOptions(new ConvertOptions(null, settings.OutputFolder, settings.SameFolder ?? settings.OutputFolder.Length == 0,
-            settings.SkipHevc, settings.SkipHevcUpTo1080p, settings.DeleteLarger, settings.DeleteOriginal, settings.AutoScroll));
+            settings.SkipHevc, settings.SkipHevcUpTo1080p, settings.DeleteLarger, settings.DeleteOriginal, settings.AutoScroll, settings.ReplaceOriginal));
         AutosaveItem.IsChecked = settings.Autosave;
         _settingsLoaded = true;
         LoadHistory();
@@ -155,7 +155,7 @@ public sealed partial class ConverterPage : Page
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
             var o = CurrentOptions();
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(new Settings(o.OutputFolder ?? "", o.SameFolder, o.DeleteLarger, o.SkipHevc, o.SkipHevcUpTo1080p, o.AutoScroll,
-                AutosaveItem.IsChecked, _sessionPath, o.Preset, o.DeleteOriginal)));
+                AutosaveItem.IsChecked, _sessionPath, o.Preset, o.DeleteOriginal, o.ReplaceOriginal)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -187,7 +187,7 @@ public sealed partial class ConverterPage : Page
 
     private ConvertOptions CurrentOptions() => new(Preset?.Name, OutputBox.Text.Trim(), SameFolderBox.IsChecked == true,
         SkipHevcBox.IsChecked == true, SkipHevc1080Box.IsChecked == true, DeleteLargerBox.IsChecked == true,
-        DeleteOriginalBox.IsChecked == true, AutoScrollBox.IsChecked == true);
+        DeleteOriginalBox.IsChecked == true, AutoScrollBox.IsChecked == true, ReplaceOriginalBox.IsChecked == true);
 
     /// <summary>Sets every option, and the preset when one is named.</summary>
     /// <returns>A warning when the named preset is not saved here; the current preset then stays.</returns>
@@ -200,6 +200,7 @@ public sealed partial class ConverterPage : Page
         SkipHevc1080Box.IsChecked = o.SkipHevcUpTo1080p;
         DeleteLargerBox.IsChecked = o.DeleteLarger;
         DeleteOriginalBox.IsChecked = o.DeleteOriginal;
+        ReplaceOriginalBox.IsChecked = o.ReplaceOriginal;
         AutoScrollBox.IsChecked = o.AutoScroll;
         string? warning = null;
         if (o.Preset is { } name)
@@ -1159,6 +1160,7 @@ public sealed partial class ConverterPage : Page
 
         var deleteLarger = DeleteLargerBox.IsChecked == true;
         var deleteOriginal = DeleteOriginalBox.IsChecked == true;
+        var replaceOriginal = ReplaceOriginalBox.IsChecked == true;
         var skipHevc = SkipHevcBox.IsChecked == true;
         var skipHevcUpTo1080p = SkipHevc1080Box.IsChecked == true;
 
@@ -1175,9 +1177,13 @@ public sealed partial class ConverterPage : Page
             ShowInfo(InfoBarSeverity.Informational, "Every file in the list is already converted or skipped.");
             return;
         }
-        if (deleteOriginal && !await ConfirmAsync("Delete originals that shrink?",
-                "When a converted file is smaller than its source and the full length, the source file is permanently deleted. This cannot be undone.",
-                "Convert"))
+        if (replaceOriginal
+                ? !await ConfirmAsync("Replace every original?",
+                    "Each source file is permanently deleted once its conversion finishes at full length, even when the output is larger. This cannot be undone.",
+                    "Convert")
+                : deleteOriginal && !await ConfirmAsync("Delete originals that shrink?",
+                    "When a converted file is smaller than its source and the full length, the source file is permanently deleted. This cannot be undone.",
+                    "Convert"))
             return;
 
         // Failed, cancelled and re-run skipped files are waiting again, so the summary and filter count them that way now,
@@ -1229,7 +1235,7 @@ public sealed partial class ConverterPage : Page
                     continue;
                 }
                 if (AutoScrollBox.IsChecked == true && _view.Contains(item)) Queue.ScrollIntoView(item);
-                var converting = ConvertOneAsync(item, preset, ffmpeg, outFolder, deleteLarger, deleteOriginal, skipHevc, skipHevcUpTo1080p, ct);
+                var converting = ConvertOneAsync(item, preset, ffmpeg, outFolder, deleteLarger, deleteOriginal, replaceOriginal, skipHevc, skipHevcUpTo1080p, ct);
                 UpdateSummary();
                 try { await converting; }
                 // The status flips before the result fields are filled in, so save again once the file is fully done.
@@ -1340,7 +1346,7 @@ public sealed partial class ConverterPage : Page
 
     // Runs on the UI thread; only the ffmpeg work inside PresetConverter leaves it.
     private static async Task ConvertOneAsync(ConvertItem item, HandBrakePreset preset, string ffmpeg, string outFolder,
-        bool deleteLarger, bool deleteOriginal, bool skipHevc, bool skipHevcUpTo1080p, CancellationToken ct)
+        bool deleteLarger, bool deleteOriginal, bool replaceOriginal, bool skipHevc, bool skipHevcUpTo1080p, CancellationToken ct)
     {
         item.StartedUtc = DateTime.UtcNow;
         item.Status = ConvertStatus.Converting;
@@ -1380,7 +1386,10 @@ public sealed partial class ConverterPage : Page
                 item.OutputSize = outSize;
                 if (inSize > 0) item.SizeRatio = (double)outSize / inSize;
                 var original = output;
-                (fileDecision, output) = await Task.Run(() => ApplySizeRules(item.Path, original, inSize, outSize, deleteLarger, deleteOriginal));
+                // Without a known source length the output's length was not checked, so Replace keeps the source.
+                (fileDecision, output) = replaceOriginal && !result.LengthChecked
+                    ? ("Kept both; source length unknown, so the output could not be checked", original)
+                    : await Task.Run(() => PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize, deleteLarger, deleteOriginal, replaceOriginal));
                 // A renamed output now sits at the source path, so the source existing no longer means it was kept.
                 item.OriginalDeleted = output != original || !File.Exists(item.Path);
                 item.OutputPath = File.Exists(output) ? output : null;
@@ -1404,48 +1413,6 @@ public sealed partial class ConverterPage : Page
         }
     }
 
-    /// <summary>
-    /// After a successful conversion: drop an output that grew, or delete a source that shrank.
-    /// ConvertAsync already rejected short outputs, so a smaller file here is a complete one.
-    /// </summary>
-    /// <returns>What was done with the two files, for the Decision column, and where the output ended up.</returns>
-    private static (string Decision, string Output) ApplySizeRules(string source, string output, long inSize, long outSize, bool deleteLarger, bool deleteOriginal)
-    {
-        try
-        {
-            if (outSize > inSize)
-            {
-                if (!deleteLarger) return ("Kept both; output is larger", output);
-                File.Delete(output);
-                return ("Output deleted: larger than original", output);
-            }
-            if (outSize < inSize)
-            {
-                if (!deleteOriginal) return ("Kept both", output);
-                File.Delete(source);
-            }
-            else return ("Kept both; same size", output);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return ($"Kept both; could not delete {(outSize > inSize ? "output" : "original")}: {ex.Message}", output);
-        }
-
-        // OutputPathFor numbered the output only because the source held its name; with the source gone, take the name back.
-        var wanted = Path.Combine(Path.GetDirectoryName(output)!, Path.GetFileNameWithoutExtension(source) + Path.GetExtension(output));
-        if (!string.Equals(Path.GetFullPath(wanted), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
-            return ("Original deleted: output is smaller", output);
-        try
-        {
-            File.Move(output, source);
-            return ("Original deleted: output is smaller; output renamed to original name", source);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return ($"Original deleted: output is smaller; could not rename output: {ex.Message}", output);
-        }
-    }
-
     // STATE
 
     private void SetBusy(bool busy)
@@ -1462,7 +1429,9 @@ public sealed partial class ConverterPage : Page
         ExportButton.IsEnabled = DeletePresetButton.IsEnabled = !busy && hasPreset;
         // Options are read when Convert is pressed, so the dialog stays viewable but read-only while a queue runs.
         // An option that depends on another is greyed out while that one is off.
-        SkipHevcBox.IsEnabled = DeleteLargerBox.IsEnabled = DeleteOriginalBox.IsEnabled = !busy;
+        // Replace original keeps every output and deletes every source, so the two size rules do not apply under it.
+        SkipHevcBox.IsEnabled = ReplaceOriginalBox.IsEnabled = !busy;
+        DeleteLargerBox.IsEnabled = DeleteOriginalBox.IsEnabled = !busy && ReplaceOriginalBox.IsChecked != true;
         SkipHevc1080Box.IsEnabled = !busy && SkipHevcBox.IsChecked == true;
         SameFolderBox.IsEnabled = !busy;
         FilesButton.IsEnabled = !busy && !_adding;

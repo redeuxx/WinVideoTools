@@ -1,6 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.VisualBasic.FileIO;
+using System.Runtime.InteropServices;
 using Microsoft.Windows.Storage.Pickers;
 
 namespace WinVideoTools;
@@ -93,9 +93,34 @@ public static class FileActions
         // The shell silently does nothing for paths .NET tolerates, such as doubled separators, so
         // normalize first and confirm the file is really gone rather than trusting the call.
         path = Path.GetFullPath(path);
-        FileSystem.DeleteFile(path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
-        if (File.Exists(path)) throw new IOException("Windows did not move the file to the Recycle Bin.");
+        var op = new ShFileOpStruct
+        {
+            Func = 3, // FO_DELETE
+            From = path + "\0", // A list of paths, so it ends with a second NUL; marshalling adds the first.
+            // FOF_SILENT, NOCONFIRMATION, ALLOWUNDO, NO_CONNECTED_ELEMENTS and WANTNUKEWARNING. The last makes Windows ask
+            // before permanently deleting a file the Recycle Bin cannot take, such as one over its size limit.
+            Flags = 0x0004 | 0x0010 | 0x0040 | 0x2000 | 0x4000,
+        };
+        var error = SHFileOperation(ref op);
+        if (error != 0 || op.Aborted || File.Exists(path)) throw new IOException("Windows did not move the file to the Recycle Bin.");
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShFileOpStruct
+    {
+        public nint Window;
+        public uint Func;
+        public string From;
+        public string? To;
+        public ushort Flags;
+        [MarshalAs(UnmanagedType.Bool)] public bool Aborted;
+        public nint NameMappings;
+        public string? ProgressTitle;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int SHFileOperation(ref ShFileOpStruct op);
 
     // Never overwrites: a name clash in the target gets a " (2)", " (3)"... suffix.
     private static void MoveInto(string path, string folder)

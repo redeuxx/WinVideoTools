@@ -228,6 +228,7 @@ Check("file options stripped", clean == "ref=4:aq-mode=3" && dropped.Count == 3,
 (clean, dropped) = PresetConverter.SanitizeEncoderOptions("dump_yuv=a.yuv:'sta'ts=b.log:cqm=c.txt:--csv=x.csv:pass=1:cqm=jvt:me_range=24");
 Check("disguised file options stripped", clean == "cqm=jvt:me_range=24" && dropped.Count == 5, clean);
 (clean, dropped) = PresetConverter.SanitizeEncoderOptions("no-dump-yuv=0:nodump_yuv=1:--no-csv=1:no-cqm=1:opencl=1:fovea-gaze-file=x:no-sao=1:nr=100");
+Check("bare flags get a value", PresetConverter.SanitizeEncoderOptions("no-sao:deblock=-1,-1").Clean == "no-sao=1:deblock=-1,-1");
 Check("negated file options stripped, other flags kept", clean == "no-sao=1:nr=100" && dropped.Count == 6, clean);
 
 var info = PresetConverter.ParseInfo("""

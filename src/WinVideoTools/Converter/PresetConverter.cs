@@ -236,7 +236,8 @@ public static partial class PresetConverter
             var cqmFile = key.Equals("cqm", StringComparison.OrdinalIgnoreCase) && (negated || parts.ElementAtOrDefault(1) is not ("flat" or "jvt"));
             // ffmpeg removes quotes and backslashes before the encoder sees the option, so 'dump'-yuv would slip past the list.
             if (FileOptions.Contains(key) || cqmFile || opt.IndexOfAny(['/', '\\', '\'']) >= 0) dropped.Add(opt);
-            else kept.Add(opt);
+            // ffmpeg needs key=value, and reads a bare flag as part of the next option's name, losing both.
+            else kept.Add(parts.Length == 1 ? opt + "=1" : opt);
         }
         return (string.Join(':', kept), dropped);
     }

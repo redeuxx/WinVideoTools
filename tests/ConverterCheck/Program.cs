@@ -73,6 +73,9 @@ Check("folders are flattened", string.Join(",", HandBrakePreset.ReadFile(P("fold
 File.WriteAllText(P("bad.json"), "{ \"nope\": 1 }");
 Check("non-preset JSON is rejected", Throws<InvalidDataException>(() => HandBrakePreset.ReadFile(P("bad.json"))));
 
+File.WriteAllText(P("dupkey.json"), """{ "PresetList": [ { "PresetName": "A", "PresetName": "B" } ] }""");
+Check("duplicate keys are rejected", Throws<InvalidDataException>(() => HandBrakePreset.ReadFile(P("dupkey.json"))));
+
 // SESSION
 
 File.WriteAllText(P("out.mkv"), "");

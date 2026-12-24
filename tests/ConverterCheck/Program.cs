@@ -108,6 +108,10 @@ var odd = ConvertSession.Read(P("odd.json"));
 Check("NUL paths are dropped, not a crash", odd.Items.Count == 1 && odd.Folders.Count == 0 && odd.Options?.OutputFolder == "");
 Check("network output kept without probing", odd.Items[0].OutputPath == @"\\no-such-host.invalid\share\out.mkv");
 Check("relative output folder dropped", ConvertSession.Read(P("opts.json")).Options is { OutputFolder: "", Preset: "default" });
+new ConvertSession([@"\??\UNC\no-such-host.invalid\share"], [
+    new SessionItem(P("nt.mkv"), 1, ConvertStatus.Done, "", "", "", @"\??\UNC\no-such-host.invalid\share\out.mkv", null, null, false),
+], opts with { OutputFolder = @"\??\UNC\no-such-host.invalid\share" }).Write(P("nt.json"));
+Check("NT-form paths are dropped", ConvertSession.Read(P("nt.json")) is { Folders.Count: 0, Options.OutputFolder: "", Items: [{ OutputPath: null }] });
 Check("non-session JSON is rejected", Throws<InvalidDataException>(() => ConvertSession.Read(P("bad.json"))));
 new ConvertSession([], [new SessionItem(P("s.mkv"), 1, ConvertStatus.Skipped, "Skipped", "", "", null, null, null, false, true)]).Write(P("skip.json"));
 Check("1080p skip round-trips", ConvertSession.Read(P("skip.json")).Items[0] is { Status: ConvertStatus.Skipped, SkippedUpTo1080p: true });

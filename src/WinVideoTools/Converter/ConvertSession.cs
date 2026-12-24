@@ -73,7 +73,8 @@ public sealed record ConvertSession(List<string> Folders, List<SessionItem> Item
     // Null for anything but a plain absolute path. GetFullPath throws on characters such as NUL, which would otherwise crash the load.
     internal static string? FullPath(string? p)
     {
-        if (p is null || p.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathFullyQualified(p)) return null;
+        // \??\ is the NT form of any path, network ones included, and would slip past IsRemote.
+        if (p is null or [_, '?', ..] || p.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathFullyQualified(p)) return null;
         try { return Path.GetFullPath(p); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }

@@ -118,8 +118,9 @@ public static partial class VideoChecker
         {
             double duration = 0;
             var log = new List<string>();
-            var errors = new List<string>();
-            var minor = 0;
+            // Only the first error is shown, and a badly damaged file can log millions, so the rest are just counted.
+            string? firstError = null;
+            int errors = 0, minor = 0;
             // Packets a decoder rejected or decoded into a corrupt frame, split by stream: ffmpeg tags
             // audio decoder lines "[aist#".
             int videoDamaged = 0, audioDamaged = 0;
@@ -148,7 +149,11 @@ public static partial class VideoChecker
                     {
                         // ponytail: no cap on minor errors; a file with hundreds of them would pass. Add a count limit if that shows up.
                         if (IsMinorError(err.Groups[2].Value)) minor++;
-                        else errors.Add(err.Groups[2].Value);
+                        else
+                        {
+                            firstError ??= err.Groups[2].Value;
+                            errors++;
+                        }
                         if (err.Groups[2].Value.StartsWith("Error submitting packet to decoder", StringComparison.Ordinal)) CountDamage(line);
                         if (log.Count < MaxLogLines) log.Add(line);
                     }
@@ -193,14 +198,14 @@ public static partial class VideoChecker
             // A hole in the file hits both streams, and audio has more packets per second than video has frames,
             // so the share is measured on video alone. Only when the video is untouched does audio damage count.
             var share = frames == 0 ? 0 : (double)(videoDamaged > 0 ? videoDamaged : audioDamaged) / frames;
-            var smallDamage = errors.Count > 0 && damaged > 0 && frames > 0 && !truncated && proc.ExitCode == 0
+            var smallDamage = errors > 0 && damaged > 0 && frames > 0 && !truncated && proc.ExitCode == 0
                               && share <= maxDamagedFraction;
 
             var problems = new List<string>();
-            if (errors.Count > 0 && !smallDamage)
-                problems.Add(errors.Count == 1 ? errors[0] : $"{errors[0]} (+{errors.Count - 1} more errors)");
+            if (errors > 0 && !smallDamage)
+                problems.Add(errors == 1 ? firstError! : $"{firstError} (+{errors - 1} more errors)");
             // Say why damage that decoded to full length still failed, so the allowed damage option can be tuned.
-            if (errors.Count > 0 && !smallDamage && damaged > 0 && !truncated)
+            if (errors > 0 && !smallDamage && damaged > 0 && !truncated)
                 problems.Add(proc.ExitCode != 0 ? $"ffmpeg exited with code {proc.ExitCode}"
                     : frames == 0 ? $"{damaged} damaged packets, no video frames to compare against"
                     : $"damaged {100 * share:0.##}% of video frames ({100 * maxDamagedFraction:0.##}% allowed)");

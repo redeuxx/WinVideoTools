@@ -35,6 +35,13 @@ public sealed partial class MainWindow : Window
     /// <summary>Only one dialog can be open at a time, so a dialog that opens without a click waits on this first.</summary>
     public static Task ExitPromptClosed => _exitPrompt?.Task ?? Task.CompletedTask;
 
+    /// <summary>Closes an open dialog, as if cancelled, since showing a second one throws.</summary>
+    public static void CloseOpenDialog(XamlRoot root)
+    {
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
+            if (popup.Child is ContentDialog open) open.Hide();
+    }
+
     /// <summary>Registers a check that closing runs; a non-null result is shown in the exit question.</summary>
     public static void TrackActivity(Func<string?> describe) => Activities.Add(describe);
 
@@ -116,8 +123,7 @@ public sealed partial class MainWindow : Window
         Activate();
         var root = Content.XamlRoot;
         // Only one dialog can be open at a time. A hidden question counts as cancelled; the ffmpeg download brings its progress back.
-        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
-            if (popup.Child is ContentDialog open) open.Hide();
+        CloseOpenDialog(root);
         var dialog = new ContentDialog
         {
             XamlRoot = root,

@@ -1303,8 +1303,7 @@ public sealed partial class ConverterPage : Page
         // The queue can finish while the exit question is open; exiting then means no shutdown.
         await MainWindow.ExitPromptClosed;
         // Only one dialog can be open at a time, so one left open during the run (Stats, Options) would make ShowAsync throw.
-        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot))
-            if (popup.Child is ContentDialog open) open.Hide();
+        MainWindow.CloseOpenDialog(XamlRoot);
         var remaining = ShutdownCountdownSeconds;
         var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
         void Update() => text.Text = $"The conversion queue has finished. Windows will shut down in {remaining} seconds.";

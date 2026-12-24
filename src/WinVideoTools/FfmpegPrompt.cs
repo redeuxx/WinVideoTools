@@ -29,6 +29,8 @@ public static class FfmpegPrompt
     {
         // The startup check gets here without a click, so the exit question may be open.
         await MainWindow.ExitPromptClosed;
+        // It can also follow a slow check, by when another dialog may be open.
+        MainWindow.CloseOpenDialog(root);
         var ask = new ContentDialog
         {
             XamlRoot = root,
@@ -106,6 +108,7 @@ public static class FfmpegPrompt
     private static async Task ShowErrorAsync(XamlRoot root, string message)
     {
         await MainWindow.ExitPromptClosed;
+        MainWindow.CloseOpenDialog(root);
         await new ContentDialog
         {
             XamlRoot = root,

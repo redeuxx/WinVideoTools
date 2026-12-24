@@ -125,6 +125,9 @@ public static class FileActions
     // Never overwrites: a name clash in the target gets a " (2)", " (3)"... suffix.
     private static void MoveInto(string path, string folder)
     {
+        // Its own name would count as a clash and rename it.
+        if (string.Equals(Path.GetFullPath(Path.GetDirectoryName(path)!).TrimEnd('\\'), Path.GetFullPath(folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The file is already in that folder.");
         var name = Path.GetFileNameWithoutExtension(path);
         var ext = Path.GetExtension(path);
         var dest = Path.Combine(folder, name + ext);

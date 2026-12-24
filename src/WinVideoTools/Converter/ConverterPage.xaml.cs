@@ -445,14 +445,17 @@ public sealed partial class ConverterPage : Page
     private async Task RescanAsync(List<string> folders)
     {
         int added = 0;
-        List<string> scanned = [], missing = [];
-        foreach (var folder in folders)
+        List<string> scanned = [];
+        // Off the UI thread, as an offline share can take many seconds to answer.
+        _adding = true;
+        SetBusy(_cts is not null);
+        SummaryText.Text = "Checking folders...";
+        var missing = await Task.Run(() => folders.Where(f => !Directory.Exists(f)).ToList());
+        _adding = false;
+        SetBusy(_cts is not null);
+        UpdateSummary();
+        foreach (var folder in folders.Except(missing))
         {
-            if (!Directory.Exists(folder))
-            {
-                missing.Add(folder);
-                continue;
-            }
             // Already remembered, and adding history folders to this list would blur the two rescan scopes.
             added += await AddFolderAsync(folder, remember: false);
             scanned.Add(folder);

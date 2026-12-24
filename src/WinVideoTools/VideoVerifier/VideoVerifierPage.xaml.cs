@@ -472,7 +472,7 @@ public sealed partial class VideoVerifierPage : Page
         OverallProgress.Value = _done;
         var checking = _items.Count(i => i.IsChecking);
         var withErrors = _items.Count(i => i.Status == VideoStatus.ValidWithErrors);
-        SummaryText.Text = $"{_items.Count} files: {_valid - withErrors} valid, {withErrors} valid with errors, {_invalid} invalid,{checking} processing, {_items.Count - _done - checking} not checked";
+        SummaryText.Text = $"{_items.Count} files: {_valid - withErrors} valid, {withErrors} valid with errors, {_invalid} invalid, {checking} processing, {_items.Count - _done - checking} not checked";
     }
 
     // Closes itself after 10 seconds unless a newer message has replaced it; errors stay until dismissed.

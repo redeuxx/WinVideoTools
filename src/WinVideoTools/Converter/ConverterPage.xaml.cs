@@ -46,8 +46,8 @@ public sealed partial class ConverterPage : Page
     private volatile bool _lastSaveFailed;
     // True while a folder is being listed; the queue is locked until its files are in.
     private bool _adding;
-    // True while AddPaths fills _items, so the list syncs once at the end rather than once per file.
-    private bool _bulkAdding;
+    // True while many rows change at once, so the list syncs once at the end rather than once per file.
+    private bool _bulkChanging;
     // Every file processed and folder added, across all lists and sessions.
     private static readonly string HistoryPath = Path.Combine(Path.GetDirectoryName(SettingsPath)!, "converter-history.json");
     private ConvertHistory _history = new();
@@ -79,11 +79,11 @@ public sealed partial class ConverterPage : Page
             foreach (var item in e.NewItems?.OfType<ConvertItem>() ?? [])
                 item.PropertyChanged += (_, p) =>
                 {
-                    if (p.PropertyName != nameof(ConvertItem.Status)) return;
+                    if (_bulkChanging || p.PropertyName != nameof(ConvertItem.Status)) return;
                     SyncView();
                     SessionChanged();
                 };
-            if (_bulkAdding) return;
+            if (_bulkChanging) return;
             SyncView();
             SetBusy(_cts is not null);
             SessionChanged();
@@ -109,6 +109,17 @@ public sealed partial class ConverterPage : Page
         SetBusy(false);
         FileDrop.Attach(this, "Add to queue", () => _cts is null && !_adding, OnDropAsync);
         RestoreOnStartup(settings);
+    }
+
+    /// <summary>Changes many rows, then syncs the list once.</summary>
+    private void ChangeItems(Action change)
+    {
+        _bulkChanging = true;
+        try { change(); }
+        finally { _bulkChanging = false; }
+        SyncView();
+        SetBusy(_cts is not null);
+        SessionChanged();
     }
 
     private void GoToCurrent_Click(object sender, RoutedEventArgs e)
@@ -371,7 +382,7 @@ public sealed partial class ConverterPage : Page
         var listed = _items.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
         bool skipHevc = SkipHevcBox.IsChecked == true, skipHevcUpTo1080p = SkipHevc1080Box.IsChecked == true;
         int skipped = 0, added = 0, leftOut = 0;
-        _bulkAdding = true;
+        _bulkChanging = true;
         try
         {
             foreach (var file in files)
@@ -408,7 +419,7 @@ public sealed partial class ConverterPage : Page
         }
         finally
         {
-            _bulkAdding = false;
+            _bulkChanging = false;
         }
         SyncView();
         SetBusy(_cts is not null);
@@ -458,7 +469,7 @@ public sealed partial class ConverterPage : Page
     {
         // A running queue skips rows no longer in the list, but the one converting now stays until it finishes or is cancelled.
         var selected = Queue.SelectedItems.OfType<ConvertItem>().ToList();
-        foreach (var item in selected.Where(i => !i.IsConverting)) _items.Remove(item);
+        ChangeItems(() => { foreach (var item in selected.Where(i => !i.IsConverting)) _items.Remove(item); });
         UpdateSummary();
         if (selected.Any(i => i.IsConverting))
             ShowInfo(InfoBarSeverity.Informational, "The file being converted stays in the list. Cancel the conversion to stop it.");
@@ -502,8 +513,7 @@ public sealed partial class ConverterPage : Page
         items.RemoveAll(i => i.IsConverting);
         var paths = items.SelectMany(FilesOf).ToList();
         var (done, errors) = await MainWindow.Track("Convert is deleting files.", FileActions.ApplyAsync(FileAction.Delete, paths, null));
-        foreach (var item in items.Where(i => FilesOf(i).All(done.Contains))) _items.Remove(item);
-        SetBusy(_cts is not null);
+        ChangeItems(() => { foreach (var item in items.Where(i => FilesOf(i).All(done.Contains))) _items.Remove(item); });
         UpdateSummary();
 
         var (severity, message) = FileActions.Describe(FileAction.Delete, done.Count, errors);
@@ -671,7 +681,7 @@ public sealed partial class ConverterPage : Page
     /// <returns>A warning when the session's preset is not saved here.</returns>
     private string? ApplySession(ConvertSession session, string? sessionPath)
     {
-        _bulkAdding = true;
+        _bulkChanging = true;
         try
         {
             _items.Clear();
@@ -691,7 +701,7 @@ public sealed partial class ConverterPage : Page
         }
         finally
         {
-            _bulkAdding = false;
+            _bulkChanging = false;
         }
         _folders.Clear();
         _folders.AddRange(session.Folders);
@@ -1188,12 +1198,15 @@ public sealed partial class ConverterPage : Page
 
         // Failed, cancelled and re-run skipped files are waiting again, so the summary and filter count them that way now,
         // not only once the queue reaches them. ConvertOneAsync clears the rest of the old result when each one starts.
-        foreach (var item in pending.Where(i => i.Status != ConvertStatus.Queued))
+        ChangeItems(() =>
         {
-            item.Summary = "";
-            item.Decision = "";
-            item.Status = ConvertStatus.Queued;
-        }
+            foreach (var item in pending.Where(i => i.Status != ConvertStatus.Queued))
+            {
+                item.Summary = "";
+                item.Decision = "";
+                item.Status = ConvertStatus.Queued;
+            }
+        });
         UpdateSummary();
 
         Info.IsOpen = false;

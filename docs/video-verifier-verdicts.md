@@ -11,11 +11,11 @@ The Video Verifier decodes every frame of a file with ffmpeg (`ffmpeg -i file -f
 | Status | Color | Meaning |
 |---|---|---|
 | Valid | Green | Decoded with no errors. |
-| Valid, errors | Yellow | Plays fine, but has minor glitches or a small damaged spot. Converting gives a copy that decodes without errors. |
+| Valid, errors | Yellow | Plays, but has minor glitches, a small damaged spot, or a picture that stops well before the sound. |
 | Invalid | Red | Real damage: the file ends early, ffmpeg fails, or the damage is too large to call minor. |
-| Error | Red | The check itself could not run. |
+| Error | Red | The check itself could not run, or the file could not be read, for example because its drive went offline. |
 
-Both Valid and "Valid, errors" count as valid in the totals, the filter and "Select valid".
+Both Valid and "Valid, errors" count as valid in the Valid filter and "Select valid"; the summary line counts them separately. An Error says nothing about the file, so "Select invalid" leaves it out and a refresh checks it again.
 
 ## Ignored (still green)
 
@@ -39,7 +39,7 @@ A damaged file is yellow instead of red when all of these hold:
 
 - It decodes to its full length (see "Ends early" below).
 - ffmpeg exits normally.
-- Damaged video packets are no more than the **allowed damage** share of the video frames. A damaged packet is one logged as `Error submitting packet to decoder` or `corrupt decoded frame`.
+- Damaged video packets are no more than the **allowed damage** share of the video frames. A damaged packet is one logged as `Error submitting packet to decoder` or `corrupt decoded frame`, or by the demuxer as `corrupt input packet in stream N` (common in recorded transport streams). The demuxer and the decoder often report the same packet, so the larger of the two counts is used, not their sum. The last two are only warnings, so a file can be yellow or red without a single error in its log.
 
 The share is measured on video alone. A hole in the file damages both streams, and audio has more packets per second than video has frames, so counting audio too would roughly double the share. Only when the video is untouched are damaged audio packets compared against the video frames instead.
 
@@ -53,9 +53,13 @@ ffmpeg runs with `-loglevel repeat+level+info`, so repeated lines are not collap
 
 Audio-only files have no video frames to compare against, so any damage in them stays invalid.
 
+## Picture stops early (yellow)
+
+The decoded length follows the longest stream, so sound that runs to the end hides a picture that stopped. When the last video frame comes more than 5 seconds or 5% of the length, whichever is larger, before the end, the file is yellow and the summary says where the picture stops. It is not red because some videos are meant to end on a still picture. Converting does not bring a missing picture back.
+
 ## Invalid (red)
 
-- **Ends early.** The decoded length falls short of the duration in the file header by more than 1 second or 2%, whichever is larger. A truncated file often plays fine but stops early, and converting cannot bring back the missing part.
+- **Ends early.** The decoded length falls short of the duration in the file header by more than 1 second or 2%, whichever is larger. A truncated file often plays fine but stops early, and converting cannot bring back the missing part. Only the main picture and sound are decoded, so when they stop early without any error, the other tracks are read too: a second sound or subtitle track that runs longer does not make the file invalid, but it is yellow when the picture stops well before it (see "Picture stops early" above).
 - **Too much damage.** More damaged packets than the allowed damage.
 - **Other errors.** Any error that is not ignored, minor, or part of small damage. This includes container errors with no damaged packets, such as a garbled MKV.
 - **ffmpeg fails.** A non-zero exit code.

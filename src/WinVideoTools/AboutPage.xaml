@@ -24,7 +24,7 @@
         </Grid>
         <TextBlock Text="Licensed under the MIT License." />
         <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}">
-            This software bundles FFmpeg (https://ffmpeg.org), licensed under the GNU GPL / LGPL.
+            This software uses FFmpeg (https://ffmpeg.org), a separate program licensed under the GNU GPL / LGPL.
             FFmpeg source code is available from https://ffmpeg.org/download.html.
         </TextBlock>
     </StackPanel>

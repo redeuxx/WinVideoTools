@@ -22,16 +22,18 @@ Choose a folder (or drop one onto the window) and click **Scan**. Every video is
 | Status | Meaning |
 | --- | --- |
 | **Valid** (green) | Decoded cleanly from start to finish. |
-| **Valid, errors** (amber) | Plays normally but has a few tiny glitches, such as damaged ASF packet headers in old WMV files. The details pane explains what was found. Converting the file gives you a clean copy. |
-| **Invalid** (red) | FFmpeg reported decode errors, or the file decoded noticeably shorter than its header says, which usually means it was cut off. |
-| **Error** (red) | The file couldn't be checked at all. |
+| **Valid, errors** (amber) | Plays, but something was found: tiny glitches such as damaged ASF packet headers in old WMV files, a small damaged spot (up to 5% of the video frames, a limit you can change under **Options**), or a picture that stops well before the sound. The details pane explains what it was and whether converting the file helps. |
+| **Invalid** (red) | The file decoded noticeably shorter than its header says, which usually means it was cut off, or it has more damage than the limit allows, or FFmpeg failed on it. |
+| **Error** (red) | The file couldn't be checked at all, for example because its drive went offline. **Refresh** tries it again, and **Select invalid** leaves it out. |
+
+[docs/video-verifier-verdicts.md](docs/video-verifier-verdicts.md) has the full rules.
 
 Select a file to see the FFmpeg log for it. You can also:
 
 - Press **Refresh** (F5) to check only new or changed files.
 - Use **Export CSV** to save the results.
 - Use **Clear list** to empty the results.
-- Select files and move them to the Recycle Bin, move them to another folder, or delete them permanently.
+- Select files and move them to the Recycle Bin, move them to another folder, or delete them permanently. A file that changed since the scan is left alone.
 
 ### Similar Videos
 
@@ -45,11 +47,11 @@ Neither finds copies that are mirrored or heavily cropped. A single file reached
 
 **Max drift** sets how far apart in time the same moment can be in two copies, for Quick matching. Higher values catch more trimmed copies, but scans are slower and more unrelated videos may be matched.
 
-**Select all but best copy** keeps the highest-resolution file in each group (the smallest one if resolutions tie) and selects the rest so you can remove them.
+**Select all but best copy** keeps the best file in each group and selects the rest so you can remove them. Files that are cut off, or whose picture stops clearly before that of the longest copy, come last; among the others the highest resolution wins, then the smallest file. Nothing is removed from a group whose kept copy has changed or gone since the scan.
 
 ### Convert
 
-Import presets from a HandBrake preset file, add files or folders, and click **Convert**. The app turns each HandBrake preset into an FFmpeg command. HandBrake has its own encoding engine, so the result is close to what HandBrake would produce but not identical. Settings with no FFmpeg equivalent are skipped, and the log says so.
+Import presets from a HandBrake preset file, add files or folders, and click **Convert**. The app turns each HandBrake preset into an FFmpeg command. HandBrake has its own encoding engine, so the result is close to what HandBrake would produce but not identical. Settings with no FFmpeg equivalent are skipped, and the app lists them when you pick the preset.
 
 Under **Options** you can:
 
@@ -58,7 +60,7 @@ Under **Options** you can:
 - Delete the original if the output is smaller. You have to confirm this each time you convert.
 - Always replace the original with the output, even when the output is larger. This turns off the two delete options above, and you have to confirm it each time you convert.
 
-An original whose length can't be read is never deleted, because the output can't be checked against it.
+An original is never deleted when its length can't be read, when FFmpeg reported damage while decoding it, or when it changed during the conversion, because the output may be missing part of it.
 
 You can also pause the queue after the current file, or have Windows shut down when the queue finishes (after a 60-second countdown you can cancel).
 
@@ -76,16 +78,16 @@ To include FFmpeg in the build output, put `ffmpeg.exe` at `src/WinVideoTools/ff
 
 ## Tests
 
-Each tool has a small self-check program under `tests/`. The checks generate test videos with FFmpeg and verify the results. Each prints PASS or FAIL per case, and the exit code is the number of failures.
+Each tool has a small self-check program under `tests/`, and so does the FFmpeg download. The tool checks generate test videos with FFmpeg and verify the results. Each prints PASS or FAIL per case, and the exit code is the number of failures.
 
 ```powershell
 dotnet run --project tests/VideoCheckerCheck  [path\to\ffmpeg.exe]
 dotnet run --project tests/SimilarVideosCheck [path\to\ffmpeg.exe]
 dotnet run --project tests/ConverterCheck     [path\to\ffmpeg.exe]
-dotnet run --project tests/FfmpegCheck        # add --full to also download the real FFmpeg build
+dotnet run --project tests/FfmpegCheck        [path\to\ffmpeg.exe] [--full]
 ```
 
-If no path is given, the checks use `ffmpeg` from your PATH.
+If no path is given, the first three use `ffmpeg` from your PATH. `FfmpegCheck` needs an internet connection; given a path it also tests that copy, and with `--full` it downloads the real FFmpeg build.
 
 ## License
 

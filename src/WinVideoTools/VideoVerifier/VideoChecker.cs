@@ -65,6 +65,24 @@ public static partial class VideoChecker
                && used - available <= MaxMinorOverrunBits;
     }
 
+    // The null muxer is our own throwaway output. Its complaints (such as repeated timestamps, common in VFR and
+    // screen recordings) say nothing about whether the file decodes. Same for a dangling chapter reference in the
+    // MP4 header: only chapter markers are lost, the streams still decode.
+    private static bool IsHarmless(string line) =>
+        line.StartsWith("[null @", StringComparison.Ordinal)
+        || line.EndsWith("[error] Referenced QT chapter track not found", StringComparison.Ordinal);
+
+    private static bool IsCorruptFrame(string line) =>
+        WarningLine().IsMatch(line) && line.EndsWith("corrupt decoded frame", StringComparison.Ordinal);
+
+    [GeneratedRegex(@"\[warning\] .*corrupt input packet in stream (\d+)")]
+    private static partial Regex CorruptPacket();
+
+    /// <summary>True for a log line (with levels shown) that means part of the input was lost, beyond the minor errors.</summary>
+    internal static bool IsDamage(string line) =>
+        ErrorLine().Match(line) is { Success: true } e ? !IsHarmless(line) && !IsMinorError(e.Groups[2].Value)
+            : IsCorruptFrame(line) || CorruptPacket().IsMatch(line);
+
     /// <summary>Parses the "Duration: hh:mm:ss.ff" line ffmpeg prints for an input.</summary>
     internal static bool TryParseDuration(string line, out double seconds)
     {
@@ -135,13 +153,7 @@ public static partial class VideoChecker
             {
                 while (await proc.StandardError.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
                 {
-                    // The null muxer is our own throwaway output. Its complaints (such as repeated
-                    // timestamps, common in VFR and screen recordings) say nothing about whether the
-                    // file decodes, so log them without failing the file.
-                    // Same for a dangling chapter reference in the MP4 header: only chapter markers
-                    // are lost, the streams still decode.
-                    if (line.StartsWith("[null @", StringComparison.Ordinal)
-                        || line.EndsWith("[error] Referenced QT chapter track not found", StringComparison.Ordinal))
+                    if (IsHarmless(line))
                     {
                         if (log.Count < MaxLogLines) log.Add(line);
                     }
@@ -159,7 +171,7 @@ public static partial class VideoChecker
                     }
                     else if (WarningLine().IsMatch(line))
                     {
-                        if (line.EndsWith("corrupt decoded frame", StringComparison.Ordinal)) CountDamage(line);
+                        if (IsCorruptFrame(line)) CountDamage(line);
                         if (log.Count < MaxLogLines) log.Add(line);
                     }
                     else if (duration == 0 && TryParseDuration(line, out var d))

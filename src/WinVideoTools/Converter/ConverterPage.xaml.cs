@@ -1417,7 +1417,7 @@ public sealed partial class ConverterPage : Page
                 if (inSize > 0) item.SizeRatio = (double)outSize / inSize;
                 var original = output;
                 (fileDecision, output) = await Task.Run(() => PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize,
-                    deleteLarger, deleteOriginal, replaceOriginal, result.LengthChecked));
+                    deleteLarger, deleteOriginal, replaceOriginal, result.Verified));
                 // A renamed output now sits at the source path, so the source existing no longer means it was kept.
                 item.OriginalDeleted = output != original || !File.Exists(item.Path);
                 item.OutputPath = File.Exists(output) ? output : null;

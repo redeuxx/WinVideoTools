@@ -13,8 +13,8 @@ public sealed record SourceStream(int Index, string Kind, string Language, strin
 public sealed record SourceInfo(double Duration, List<SourceStream> Streams);
 
 // Notes are choices made for this file, such as a fallback audio track or a skipped subtitle.
-/// <summary>LengthChecked: the output was measured against a known source duration, so it is known to be full length.</summary>
-public sealed record ConvertResult(bool Success, string Summary, string Log, IReadOnlyList<string> Notes, bool LengthChecked = false);
+/// <summary>Verified: the output is known to be full length and the source decoded without damage, so the source may be deleted.</summary>
+public sealed record ConvertResult(bool Success, string Summary, string Log, IReadOnlyList<string> Notes, bool Verified = false);
 
 /// <summary>
 /// Translates a HandBrake preset into an ffmpeg command line and runs it. HandBrake has its own
@@ -51,15 +51,15 @@ public static partial class PresetConverter
 
     /// <summary>
     /// After a successful conversion: drop an output that grew, or delete a source that shrank. replaceOriginal deletes
-    /// the source whatever the sizes and overrides the other two. A source is only ever deleted when lengthChecked says
-    /// ConvertAsync checked the output to be full length.
+    /// the source whatever the sizes and overrides the other two. A source is only ever deleted when verified says
+    /// ConvertAsync found the output full length and the source undamaged.
     /// </summary>
     /// <returns>What was done with the two files, for the Decision column, and where the output ended up.</returns>
     internal static (string Decision, string Output) ApplySizeRules(string source, string output, long inSize, long outSize,
-        bool deleteLarger, bool deleteOriginal, bool replaceOriginal, bool lengthChecked)
+        bool deleteLarger, bool deleteOriginal, bool replaceOriginal, bool verified)
     {
-        if (!lengthChecked && (replaceOriginal || (deleteOriginal && outSize < inSize)))
-            return ("Kept both; source length unknown, so the output could not be checked", output);
+        if (!verified && (replaceOriginal || (deleteOriginal && outSize < inSize)))
+            return ("Kept both; the source has decode errors, an unknown length, or changed during the conversion", output);
         var deleted = "Original deleted: output is smaller";
         try
         {
@@ -171,30 +171,31 @@ public static partial class PresetConverter
 
     private static VideoEnc? VideoEncoder(string hb) => hb.ToLowerInvariant() switch
     {
-        "x264" => new("libx264", Family.X264),
+        // 8-bit encoders name their format too, or a 10-bit source would reach them as is and fail or come out 10-bit.
+        "x264" => new("libx264", Family.X264, "yuv420p"),
         "x264_10bit" => new("libx264", Family.X264, "yuv420p10le"),
-        "x265" => new("libx265", Family.X265),
+        "x265" => new("libx265", Family.X265, "yuv420p"),
         "x265_10bit" => new("libx265", Family.X265, "yuv420p10le"),
         "x265_12bit" => new("libx265", Family.X265, "yuv420p12le"),
-        "nvenc_h264" => new("h264_nvenc", Family.Nvenc),
-        "nvenc_h265" => new("hevc_nvenc", Family.Nvenc),
+        "nvenc_h264" => new("h264_nvenc", Family.Nvenc, "yuv420p"),
+        "nvenc_h265" => new("hevc_nvenc", Family.Nvenc, "yuv420p"),
         "nvenc_h265_10bit" => new("hevc_nvenc", Family.Nvenc, "p010le"),
-        "nvenc_av1" => new("av1_nvenc", Family.Nvenc),
+        "nvenc_av1" => new("av1_nvenc", Family.Nvenc, "yuv420p"),
         "nvenc_av1_10bit" => new("av1_nvenc", Family.Nvenc, "p010le"),
-        "qsv_h264" => new("h264_qsv", Family.Qsv),
-        "qsv_h265" => new("hevc_qsv", Family.Qsv),
+        "qsv_h264" => new("h264_qsv", Family.Qsv, "nv12"),
+        "qsv_h265" => new("hevc_qsv", Family.Qsv, "nv12"),
         "qsv_h265_10bit" => new("hevc_qsv", Family.Qsv, "p010le"),
-        "qsv_av1" => new("av1_qsv", Family.Qsv),
+        "qsv_av1" => new("av1_qsv", Family.Qsv, "nv12"),
         "qsv_av1_10bit" => new("av1_qsv", Family.Qsv, "p010le"),
-        "vce_h264" => new("h264_amf", Family.Amf),
-        "vce_h265" => new("hevc_amf", Family.Amf),
+        "vce_h264" => new("h264_amf", Family.Amf, "nv12"),
+        "vce_h265" => new("hevc_amf", Family.Amf, "nv12"),
         "vce_h265_10bit" => new("hevc_amf", Family.Amf, "p010le"),
-        "vce_av1" => new("av1_amf", Family.Amf),
+        "vce_av1" => new("av1_amf", Family.Amf, "nv12"),
         "vce_av1_10bit" => new("av1_amf", Family.Amf, "p010le"),
-        "svt_av1" => new("libsvtav1", Family.Svt),
+        "svt_av1" => new("libsvtav1", Family.Svt, "yuv420p"),
         "svt_av1_10bit" => new("libsvtav1", Family.Svt, "yuv420p10le"),
-        "vp8" => new("libvpx", Family.Vpx),
-        "vp9" => new("libvpx-vp9", Family.Vpx),
+        "vp8" => new("libvpx", Family.Vpx, "yuv420p"),
+        "vp9" => new("libvpx-vp9", Family.Vpx, "yuv420p"),
         "vp9_10bit" => new("libvpx-vp9", Family.Vpx, "yuv420p10le"),
         "mpeg4" => new("mpeg4", Family.Other),
         "mpeg2" => new("mpeg2video", Family.Other),
@@ -325,13 +326,15 @@ public static partial class PresetConverter
         if (!p.Bool("ChapterMarkers", true)) a.AddRange(["-map_chapters", "-1"]);
         if (!p.Bool("MetadataPassthru", true)) a.AddRange(["-map_metadata", "-1"]);
         if (format == "mp4" && p.Bool("Optimize")) a.AddRange(["-movflags", "+faststart"]);
+        // ffmpeg calls TrueHD in MP4 experimental and refuses to write it, copied or encoded, without this.
+        if (format == "mp4") a.AddRange(["-strict", "-2"]);
         a.AddRange(["-f", format, "file:" + output]);
         return (a, notes);
     }
 
     private static void AddVideo(HandBrakePreset p, List<string> a)
     {
-        var enc = VideoEncoder(p.Str("VideoEncoder")) ?? new VideoEnc("libx264", Family.X264);
+        var enc = VideoEncoder(p.Str("VideoEncoder")) ?? VideoEncoder("x264")!;
         a.AddRange(["-c:v", enc.Name]);
 
         // RATE CONTROL
@@ -469,6 +472,8 @@ public static partial class PresetConverter
                 f.Add($"scale={w & ~1}:{h & ~1},setsar=1");
             }
         }
+        // The encoders refuse an odd width or height. Even sizes pass through untouched.
+        else f.Add("scale=trunc(iw/2)*2:trunc(ih/2)*2");
 
         if (p.Bool("VideoGrayScale")) f.Add("hue=s=0");
         return f;
@@ -588,6 +593,15 @@ public static partial class PresetConverter
 
     private static readonly HashSet<string> ImageSubs = ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"];
 
+    // Codecs ffmpeg can turn into another text format, for MP4 and WebM.
+    private static readonly HashSet<string> TextSubs = ["subrip", "ass", "ssa", "webvtt", "text", "mov_text"];
+
+    // Codecs ffmpeg can copy into MKV. Mapping any other (teletext, TTML, CEA-608) fails the whole run.
+    private static readonly HashSet<string> MkvSubs =
+    [
+        "subrip", "ass", "ssa", "webvtt", "text", "hdmv_pgs_subtitle", "hdmv_text_subtitle", "dvd_subtitle", "dvb_subtitle", "arib_caption",
+    ];
+
     private static void AddSubtitles(HandBrakePreset p, SourceInfo src, string format, List<string> a, List<string> notes)
     {
         var tracks = SelectTracks(src.Streams.Where(s => s.Kind == "Subtitle"),
@@ -603,15 +617,15 @@ public static partial class PresetConverter
             }
             var codec = format switch
             {
-                // MKV holds every subtitle codec except MP4's own text format.
-                "matroska" => t.Codec == "mov_text" ? "srt" : "copy",
-                _ when ImageSubs.Contains(t.Codec) => null,
+                "matroska" => t.Codec == "mov_text" ? "srt" : MkvSubs.Contains(t.Codec) ? "copy" : null,
+                _ when !TextSubs.Contains(t.Codec) => null,
                 "mp4" => "mov_text",
                 _ => "webvtt",
             };
             if (codec is null)
             {
-                notes.Add($"Subtitle track {t.Index} ({t.Codec}) skipped: {format.ToUpperInvariant()} cannot hold image subtitles.");
+                notes.Add($"Subtitle track {t.Index} ({t.Codec}) skipped: "
+                    + (format != "matroska" && ImageSubs.Contains(t.Codec) ? $"{format.ToUpperInvariant()} cannot hold image subtitles." : "ffmpeg cannot write it to this container."));
                 continue;
             }
             a.AddRange(["-map", $"0:{t.Index}", $"-c:s:{k++}", codec]);
@@ -638,6 +652,8 @@ public static partial class PresetConverter
         var started = Stopwatch.StartNew();
         var psi = NewPsi(ffmpegPath, args);
         var ok = false;
+        // ffmpeg exits normally with most of the picture undecodable, and intact audio keeps the output at full length.
+        var damaged = false;
         try
         {
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start ffmpeg.");
@@ -646,6 +662,7 @@ public static partial class PresetConverter
             {
                 while (await proc.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
                 {
+                    if (VideoChecker.IsDamage(line)) damaged = true;
                     lock (log)
                     {
                         if (log.Count >= MaxLogLines) log.RemoveAt(notes.Count);
@@ -680,7 +697,7 @@ public static partial class PresetConverter
             File.Move(partial, output, overwrite: false);
             ok = true;
             var time = TimeSpan.FromSeconds(Math.Round(started.Elapsed.TotalSeconds));
-            return new ConvertResult(true, $"converted in {time:g}", text, notes, src.Duration > 0);
+            return new ConvertResult(true, $"converted in {time:g}", text, notes, src.Duration > 0 && !damaged);
         }
         finally
         {

@@ -121,13 +121,13 @@ Check("older session reads as not known 1080p", ConvertSession.Read(P("old.json"
 // SIZE RULES
 
 // Source "src.mkv" and output "src (1).mkv" in one folder, as OutputPathFor names an output saved next to its source.
-(string Decision, string Output, bool Src, bool Out) Rules(long inSize, long outSize, bool deleteLarger, bool deleteOriginal, bool replace, bool lengthChecked = true)
+(string Decision, string Output, bool Src, bool Out) Rules(long inSize, long outSize, bool deleteLarger, bool deleteOriginal, bool replace, bool verified = true)
 {
     var rd = Directory.CreateDirectory(P("rules-" + Guid.NewGuid().ToString("N"))).FullName;
     string src = Path.Combine(rd, "src.mkv"), outp = Path.Combine(rd, "src (1).mkv");
     File.WriteAllText(src, "s");
     File.WriteAllText(outp, "o");
-    var (d, o) = PresetConverter.ApplySizeRules(src, outp, inSize, outSize, deleteLarger, deleteOriginal, replace, lengthChecked);
+    var (d, o) = PresetConverter.ApplySizeRules(src, outp, inSize, outSize, deleteLarger, deleteOriginal, replace, verified);
     return (d, o, File.Exists(src) && File.ReadAllText(src) == "s", File.Exists(o) && File.ReadAllText(o) == "o");
 }
 Check("larger output kept by default", Rules(1, 2, false, false, false) is { Src: true, Out: true, Decision: "Kept both; output is larger" });
@@ -290,6 +290,19 @@ preset.Json["SubtitleLanguageList"] = new System.Text.Json.Nodes.JsonArray("ger"
 (a, notes) = PresetConverter.BuildArgs(preset, info, "in", "out");
 Check("mp4 skips image subs with a note", !Has(a, "-map", "0:4") && notes.Any(n => n.Contains("image subtitles")), string.Join(" | ", notes));
 
+SourceInfo Subs(string codec) => new(10, [new SourceStream(0, "Video", "", "h264", false), new SourceStream(1, "Subtitle", "ger", codec, false)]);
+(a, notes) = PresetConverter.BuildArgs(preset, Subs("ttml"), "in", "out");
+Check("mp4 skips subtitles ffmpeg cannot convert", Has(a, "-sn") && notes.Count == 1, string.Join(" | ", notes));
+Check("mp4 allows TrueHD", Has(a, "-strict", "-2"));
+preset.Json["FileFormat"] = "av_mkv";
+foreach (var codec in (string[])["ttml", "dvb_teletext", "eia_608", "xsub"])
+{
+    (a, notes) = PresetConverter.BuildArgs(preset, Subs(codec), "in", "out");
+    Check($"mkv skips {codec} with a note", Has(a, "-sn") && notes.Count == 1, string.Join(" | ", notes));
+}
+Check("mkv copies PGS and converts mov_text", Has(PresetConverter.BuildArgs(preset, Subs("hdmv_pgs_subtitle"), "in", "out").Args, "-c:s:0", "copy")
+    && Has(PresetConverter.BuildArgs(preset, Subs("mov_text"), "in", "out").Args, "-c:s:0", "srt"));
+
 // REAL CONVERSION
 
 Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=3:size=1280x720:rate=30",
@@ -305,8 +318,23 @@ var outPath = PresetConverter.OutputPathFor(P("-odd name ü.mkv"), null, x264);
 Check("output never overwrites source", outPath.EndsWith("-odd name ü (2).mkv"), outPath);
 var r = await PresetConverter.ConvertAsync(ffmpeg, x264, P("-odd name ü.mkv"), outPath, null, null, CancellationToken.None);
 var outInfo = r.Success ? await PresetConverter.ProbeAsync(ffmpeg, outPath, CancellationToken.None) : null;
-Check("x264 conversion succeeds", r.Success, r.Summary + Environment.NewLine + r.Log);
+Check("x264 conversion succeeds", r is { Success: true, Verified: true }, r.Summary + Environment.NewLine + r.Log);
 Check("success renames the temporary file", File.Exists(outPath) && !File.Exists(outPath + ".partial"));
+
+// An odd-sized 10-bit source under an 8-bit preset with a fixed profile and no size limit.
+Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=2:size=321x241:rate=30", "-c:v", "ffv1", "-pix_fmt", "yuv444p10le", P("odd10.mkv"));
+var plain = HandBrakePreset.ReadFile(P("default.json")).Single();
+foreach (var (k, v) in new (string, System.Text.Json.Nodes.JsonNode)[]
+    { ("VideoEncoder", "x264"), ("VideoPreset", "veryfast"), ("VideoProfile", "main"), ("PictureWidth", 0), ("PictureHeight", 0) })
+    plain.Json[k] = v;
+r = await PresetConverter.ConvertAsync(ffmpeg, plain, P("odd10.mkv"), P("odd10 out.mkv"), null, null, CancellationToken.None);
+Check("odd-sized 10-bit source converts to 8-bit", r.Success && (await PresetConverter.ProbeAsync(ffmpeg, P("odd10 out.mkv"), CancellationToken.None)).Streams[0] is { Width: 320, Height: 240 },
+    r.Summary + Environment.NewLine + r.Log);
+
+// Damaged picture under intact audio: ffmpeg succeeds at full length, but the source must not count as replaceable.
+Ffmpeg("-i", P("src.mkv"), "-map", "0:v", "-map", "0:a:1", "-c", "copy", "-bsf:v", "noise=amount=200:drop=0", P("noisy.mkv"));
+r = await PresetConverter.ConvertAsync(ffmpeg, x264, P("noisy.mkv"), P("noisy out.mkv"), null, null, CancellationToken.None);
+Check("damaged source is not verified", r is { Success: true, Verified: false }, $"success={r.Success} {r.Summary}{Environment.NewLine}{r.Log}");
 
 var longName = new string('x', 247) + ".mp4";
 var longOut = PresetConverter.OutputPathFor(P(longName), null, x264);

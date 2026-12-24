@@ -117,13 +117,13 @@ Check("older session reads as not known 1080p", ConvertSession.Read(P("old.json"
 // SIZE RULES
 
 // Source "src.mkv" and output "src (1).mkv" in one folder, as OutputPathFor names an output saved next to its source.
-(string Decision, string Output, bool Src, bool Out) Rules(long inSize, long outSize, bool deleteLarger, bool deleteOriginal, bool replace)
+(string Decision, string Output, bool Src, bool Out) Rules(long inSize, long outSize, bool deleteLarger, bool deleteOriginal, bool replace, bool lengthChecked = true)
 {
     var rd = Directory.CreateDirectory(P("rules-" + Guid.NewGuid().ToString("N"))).FullName;
     string src = Path.Combine(rd, "src.mkv"), outp = Path.Combine(rd, "src (1).mkv");
     File.WriteAllText(src, "s");
     File.WriteAllText(outp, "o");
-    var (d, o) = PresetConverter.ApplySizeRules(src, outp, inSize, outSize, deleteLarger, deleteOriginal, replace);
+    var (d, o) = PresetConverter.ApplySizeRules(src, outp, inSize, outSize, deleteLarger, deleteOriginal, replace, lengthChecked);
     return (d, o, File.Exists(src) && File.ReadAllText(src) == "s", File.Exists(o) && File.ReadAllText(o) == "o");
 }
 Check("larger output kept by default", Rules(1, 2, false, false, false) is { Src: true, Out: true, Decision: "Kept both; output is larger" });
@@ -134,15 +134,19 @@ var otherDir = Directory.CreateDirectory(P("rules-other")).FullName;
 File.WriteAllText(P("keep.mkv"), "s");
 File.WriteAllText(Path.Combine(otherDir, "keep.mkv"), "o");
 Check("replace into another folder keeps the output where it is",
-    PresetConverter.ApplySizeRules(P("keep.mkv"), Path.Combine(otherDir, "keep.mkv"), 1, 2, false, false, true) == ("Original replaced: output is larger", Path.Combine(otherDir, "keep.mkv"))
+    PresetConverter.ApplySizeRules(P("keep.mkv"), Path.Combine(otherDir, "keep.mkv"), 1, 2, false, false, true, true) == ("Original replaced: output is larger", Path.Combine(otherDir, "keep.mkv"))
     && !File.Exists(P("keep.mkv")) && File.Exists(Path.Combine(otherDir, "keep.mkv")));
 File.WriteAllText(P("locked.mkv"), "s");
 File.WriteAllText(P("locked (1).mkv"), "o");
 using (File.Open(P("locked.mkv"), FileMode.Open, FileAccess.Read, FileShare.Read))
     Check("replace keeps both when the source cannot be deleted",
-        PresetConverter.ApplySizeRules(P("locked.mkv"), P("locked (1).mkv"), 1, 2, false, false, true).Decision.StartsWith("Kept both; could not delete original")
+        PresetConverter.ApplySizeRules(P("locked.mkv"), P("locked (1).mkv"), 1, 2, false, false, true, true).Decision.StartsWith("Kept both; could not delete original")
         && File.Exists(P("locked.mkv")) && File.Exists(P("locked (1).mkv")));
 Check("replace also on same size", Rules(1, 1, false, false, true) is { Src: false, Out: true, Decision: "Original replaced: same size; output renamed to original name" });
+
+Check("original kept when the length was not checked", Rules(2, 1, false, true, false, false) is { Src: true, Out: true }
+    && Rules(2, 1, false, false, true, false) is { Src: true, Out: true });
+Check("larger output still deleted when the length was not checked", Rules(1, 2, true, true, false, false) is { Src: true, Out: false });
 
 // HISTORY
 

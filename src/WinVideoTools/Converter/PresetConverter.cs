@@ -51,13 +51,15 @@ public static partial class PresetConverter
 
     /// <summary>
     /// After a successful conversion: drop an output that grew, or delete a source that shrank. replaceOriginal deletes
-    /// the source whatever the sizes and overrides the other two, so callers pass it only for an output
-    /// ConvertAsync checked to be full length.
+    /// the source whatever the sizes and overrides the other two. A source is only ever deleted when lengthChecked says
+    /// ConvertAsync checked the output to be full length.
     /// </summary>
     /// <returns>What was done with the two files, for the Decision column, and where the output ended up.</returns>
     internal static (string Decision, string Output) ApplySizeRules(string source, string output, long inSize, long outSize,
-        bool deleteLarger, bool deleteOriginal, bool replaceOriginal)
+        bool deleteLarger, bool deleteOriginal, bool replaceOriginal, bool lengthChecked)
     {
+        if (!lengthChecked && (replaceOriginal || (deleteOriginal && outSize < inSize)))
+            return ("Kept both; source length unknown, so the output could not be checked", output);
         var deleted = "Original deleted: output is smaller";
         try
         {

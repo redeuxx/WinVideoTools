@@ -1386,10 +1386,8 @@ public sealed partial class ConverterPage : Page
                 item.OutputSize = outSize;
                 if (inSize > 0) item.SizeRatio = (double)outSize / inSize;
                 var original = output;
-                // Without a known source length the output's length was not checked, so Replace keeps the source.
-                (fileDecision, output) = replaceOriginal && !result.LengthChecked
-                    ? ("Kept both; source length unknown, so the output could not be checked", original)
-                    : await Task.Run(() => PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize, deleteLarger, deleteOriginal, replaceOriginal));
+                (fileDecision, output) = await Task.Run(() => PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize,
+                    deleteLarger, deleteOriginal, replaceOriginal, result.LengthChecked));
                 // A renamed output now sits at the source path, so the source existing no longer means it was kept.
                 item.OriginalDeleted = output != original || !File.Exists(item.Path);
                 item.OutputPath = File.Exists(output) ? output : null;

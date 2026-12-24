@@ -58,6 +58,8 @@ Under **Options** you can:
 - Delete the original if the output is smaller. You have to confirm this each time you convert.
 - Always replace the original with the output, even when the output is larger. This turns off the two delete options above, and you have to confirm it each time you convert.
 
+An original whose length can't be read is never deleted, because the output can't be checked against it.
+
 You can also pause the queue after the current file, or have Windows shut down when the queue finishes (after a 60-second countdown you can cancel).
 
 ## Building

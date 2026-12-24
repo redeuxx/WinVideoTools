@@ -41,7 +41,7 @@ Add one or more folders and click **Scan**. The tool fingerprints each video, th
 - **Thorough** reads each whole file and compares keyframes through it. It also finds different edits of a video, such as a re-release with the intro cut, scenes removed or a mild crop. It is slower, and skips videos shorter than about a minute.
 - **Both** runs the two and groups videos that either one matches.
 
-Neither finds copies that are mirrored or heavily cropped.
+Neither finds copies that are mirrored or heavily cropped. A single file reached by two paths, such as through a junction or a mapped drive, is not listed as a duplicate.
 
 **Max drift** sets how far apart in time the same moment can be in two copies, for Quick matching. Higher values catch more trimmed copies, but scans are slower and more unrelated videos may be matched.
 

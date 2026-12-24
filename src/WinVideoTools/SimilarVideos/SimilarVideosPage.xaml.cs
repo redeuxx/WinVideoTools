@@ -262,7 +262,14 @@ public sealed partial class SimilarVideosPage : Page
             SummaryText.Text = $"Comparing {readable.Count:N0} videos...";
             OverallProgress.IsIndeterminate = true;
             List<List<int>> groups;
-            try { groups = await Task.Run(() => VideoFingerprint.Group(readable.Select(i => prints[i]!).ToList(), mode, ct), ct); }
+            // One file listed under two paths is not a duplicate: deleting the "copy" would delete the only one.
+            try
+            {
+                groups = await Task.Run(() => VideoFingerprint.Group(readable.Select(i => prints[i]!).ToList(), mode, ct)
+                    .Select(g => g.DistinctBy(j => VideoFiles.Identity(files[readable[j]].FullName)).ToList())
+                    .Where(g => g.Count > 1)
+                    .ToList(), ct);
+            }
             finally { OverallProgress.IsIndeterminate = false; }
             foreach (var indexes in groups)
             {

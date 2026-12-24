@@ -2,6 +2,7 @@
 // with ffmpeg, then asserts which ones get grouped together.
 // Usage: dotnet run --project tests/SimilarVideosCheck [absolute-path-to-ffmpeg.exe]  (default: ffmpeg on PATH)
 using System.Diagnostics;
+using WinVideoTools;
 using WinVideoTools.SimilarVideos;
 
 var ffmpeg = args.Length > 0 ? args[0] : "ffmpeg";
@@ -38,6 +39,16 @@ Array.Copy(picture, 0, boxed, 8 * G, 48 * G); // rows 0-47 of the picture moved 
 Check(VideoFingerprint.CropAndShrink(boxed).SequenceEqual(VideoFingerprint.CropAndShrink(picture[..(48 * G)].Concat(new byte[16 * G]).ToArray())),
       "letterboxed and bottom-barred frames shrink the same");
 Check(VideoFingerprint.DHash(VideoFingerprint.CropAndShrink(new byte[G * G])) is null, "all-black frame has no hash");
+
+// SAME FILE
+Directory.CreateDirectory(P("real"));
+File.WriteAllText(P(@"real\one.mkv"), "same");
+File.WriteAllText(P(@"real\two.mkv"), "same");
+using (var link = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{P("junction")}\" \"{P("real")}\"") { RedirectStandardOutput = true })!) link.WaitForExit();
+Check(VideoFiles.Identity(P(@"junction\one.mkv")) == VideoFiles.Identity(P(@"real\one.mkv")), "a file reached through a junction is the same file");
+Check(VideoFiles.Identity(P(@"real\one.mkv")) != VideoFiles.Identity(P(@"real\two.mkv")), "equal files are still two files");
+Check(VideoFiles.Identity(P("gone.mkv")) == P("gone.mkv"), "an unreadable file is identified by its path");
+Directory.Delete(P("junction"));
 
 // GROUPING
 Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=30:size=640x360:rate=25", "-c:v", "libx264", P("a.mp4"));

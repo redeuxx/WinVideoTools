@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace WinVideoTools;
 
@@ -37,6 +39,38 @@ public static class VideoFiles
     /// <summary>True when the file looks unchanged since it was listed with this size and time.</summary>
     public static bool IsUnchanged(FileInfo file, long size, DateTime modifiedUtc) =>
         file.Length == size && file.LastWriteTimeUtc == modifiedUtc;
+
+    /// <summary>
+    /// A key that is the same for every path leading to one file: through a junction, a hard link, or a mapped drive and
+    /// its share. The path itself when the drive reports no file ID or the file cannot be opened.
+    /// </summary>
+    public static string Identity(string path)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (GetFileInformationByHandle(handle, out var i) && (i.IndexHigh | i.IndexLow) != 0)
+                return $"{i.VolumeSerial:x}:{i.IndexHigh:x8}{i.IndexLow:x8}:{i.SizeHigh:x}:{i.SizeLow:x}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Then it only counts as the same file as itself.
+        }
+        return path;
+    }
+
+    // BY_HANDLE_FILE_INFORMATION
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
 
     /// <summary>
     /// Opens the file in the user's default player. Paths come from a scan that already filtered to

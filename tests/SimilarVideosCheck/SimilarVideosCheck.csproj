@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\WinVideoTools\VideoVerifier\VideoChecker.cs" Link="VideoChecker.cs" />
     <Compile Include="..\..\src\WinVideoTools\SimilarVideos\VideoFingerprint.cs" Link="VideoFingerprint.cs" />
+    <Compile Include="..\..\src\WinVideoTools\VideoFiles.cs" Link="VideoFiles.cs" />
   </ItemGroup>
 
 </Project>

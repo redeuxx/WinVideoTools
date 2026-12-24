@@ -167,12 +167,12 @@ public sealed partial class SimilarVideosPage : Page
 
         // Fingerprints are keyed by full path and checked against size and time, so they stay valid
         // whichever folders are listed; adding a folder and refreshing only fingerprints the new files.
-        var cache = refresh ? _fingerprints : [];
+        // Kept up to date as files finish, so a cancelled scan can be picked up with a refresh.
+        if (!refresh) _fingerprints = new(StringComparer.OrdinalIgnoreCase);
         var selected = refresh ? Selected.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
 
         Info.IsOpen = false;
         _groups.Clear();
-        _fingerprints = new(StringComparer.OrdinalIgnoreCase);
         SummaryText.Text = "Finding videos...";
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
@@ -221,7 +221,7 @@ public sealed partial class SimilarVideosPage : Page
             var partial = new VideoFingerprint?[files.Count];
             for (var i = 0; i < files.Count; i++)
             {
-                if (cache.TryGetValue(files[i].FullName, out var c) && VideoFiles.IsUnchanged(files[i], c.Size, c.ModifiedUtc))
+                if (_fingerprints.TryGetValue(files[i].FullName, out var c) && VideoFiles.IsUnchanged(files[i], c.Size, c.ModifiedUtc))
                 {
                     if (c.Print.Covers(mode, drift)) prints[i] = c.Print;
                     else partial[i] = c.Print;
@@ -241,6 +241,7 @@ public sealed partial class SimilarVideosPage : Page
                 try
                 {
                     prints[i] = await VideoFingerprint.ComputeAsync(ffmpeg, files[i].FullName, drift, mode, ct, partial[i]);
+                    _fingerprints[files[i].FullName] = (files[i].Length, files[i].LastWriteTimeUtc, prints[i]!);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -256,6 +257,8 @@ public sealed partial class SimilarVideosPage : Page
 
             var readable = Enumerable.Range(0, files.Count).Where(i => prints[i] is not null).ToList();
             // Only successes are remembered, so files that failed (say, still copying) are retried on refresh.
+            // Rebuilt rather than added to, which drops files that are gone.
+            _fingerprints = new(StringComparer.OrdinalIgnoreCase);
             foreach (var i in readable)
                 _fingerprints[files[i].FullName] = (files[i].Length, files[i].LastWriteTimeUtc, prints[i]!);
 

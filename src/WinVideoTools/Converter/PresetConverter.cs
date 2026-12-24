@@ -214,6 +214,9 @@ public static partial class PresetConverter
     {
         "qpfile", "dump-yuv", "stats", "cqmfile", "tcfile-in", "tcfile-out", "csv", "analysis-save", "analysis-load",
         "analysis-reuse-file", "zonefile", "lambda-file", "scaling-list", "dolby-vision-rpu", "recon", "dhdr10-info",
+        "film-grain", "aom-film-grain", "nalu-file", "fovea-gaze-file",
+        "opencl", "opencl-clbin", // OpenCL caches its compiled kernels in a file.
+        "pass", // Writes fixed-name log files; only one pass is ever run.
     };
 
     /// <summary>Splits HandBrake's "key=value:key=value" extra options, dropping any that touch files.</summary>
@@ -223,8 +226,16 @@ public static partial class PresetConverter
         var dropped = new List<string>();
         foreach (var opt in extra.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var key = opt.Split('=', 2)[0];
-            if (FileOptions.Contains(key) || opt.Contains('/') || opt.Contains('\\')) dropped.Add(opt);
+            var parts = opt.Split('=', 2);
+            // The encoders read dump_yuv as dump-yuv, and x265 also takes --csv for csv.
+            var key = parts[0].Trim().Replace('_', '-').TrimStart('-');
+            // They read no-X, and x264 also noX, as X set to "true" or "false", which a file option takes as a file name.
+            var negated = key.StartsWith("no", StringComparison.OrdinalIgnoreCase);
+            if (negated) key = key[2..].TrimStart('-');
+            // cqm takes a file name unless it names a built-in matrix.
+            var cqmFile = key.Equals("cqm", StringComparison.OrdinalIgnoreCase) && (negated || parts.ElementAtOrDefault(1) is not ("flat" or "jvt"));
+            // ffmpeg removes quotes and backslashes before the encoder sees the option, so 'dump'-yuv would slip past the list.
+            if (FileOptions.Contains(key) || cqmFile || opt.IndexOfAny(['/', '\\', '\'']) >= 0) dropped.Add(opt);
             else kept.Add(opt);
         }
         return (string.Join(':', kept), dropped);

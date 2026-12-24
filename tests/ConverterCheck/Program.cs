@@ -225,6 +225,10 @@ Check("non-stats JSON is rejected", Throws<InvalidDataException>(() => ConvertSt
 
 var (clean, dropped) = PresetConverter.SanitizeEncoderOptions(@"ref=4:dump-yuv=out.yuv:csv=C\x.csv:aq-mode=3:qpfile=q.txt");
 Check("file options stripped", clean == "ref=4:aq-mode=3" && dropped.Count == 3, clean);
+(clean, dropped) = PresetConverter.SanitizeEncoderOptions("dump_yuv=a.yuv:'sta'ts=b.log:cqm=c.txt:--csv=x.csv:pass=1:cqm=jvt:me_range=24");
+Check("disguised file options stripped", clean == "cqm=jvt:me_range=24" && dropped.Count == 5, clean);
+(clean, dropped) = PresetConverter.SanitizeEncoderOptions("no-dump-yuv=0:nodump_yuv=1:--no-csv=1:no-cqm=1:opencl=1:fovea-gaze-file=x:no-sao=1:nr=100");
+Check("negated file options stripped, other flags kept", clean == "no-sao=1:nr=100" && dropped.Count == 6, clean);
 
 var info = PresetConverter.ParseInfo("""
   Duration: 00:01:00.50, start: 0.000000, bitrate: 1000 kb/s

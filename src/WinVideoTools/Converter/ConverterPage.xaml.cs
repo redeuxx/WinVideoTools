@@ -93,6 +93,7 @@ public sealed partial class ConverterPage : Page
             _autosave.Stop();
             await SaveSessionNowAsync();
         };
+        _historyTimer.Tick += (_, _) => FlushHistory();
         MainWindow.Exiting += OnAppClosing;
         // Session and history writes are not listed: closing already waits for them.
         MainWindow.TrackActivity(() => _cts is not null ? (_resume is null ? "Convert is converting videos." : "Convert has a paused queue.")
@@ -779,6 +780,7 @@ public sealed partial class ConverterPage : Page
         _autosave.Stop();
         // Waits on _saving, not the async method: its continuation needs this (blocked) UI thread. It sets _saving before yielding.
         if (AutosaveItem.IsChecked && _sessionFileDirty && _sessionPath is not null) _ = SaveSessionNowAsync();
+        FlushHistory();
         _historySaving.Wait(TimeSpan.FromSeconds(5));
         try
         {
@@ -816,9 +818,19 @@ public sealed partial class ConverterPage : Page
         }
     }
 
-    // ponytail: rewrites the whole file per change; fine for tens of thousands of files, an append log if it ever is not.
+    // Rewrites the whole file, so changes wait a moment to share one write; a run of skipped files can finish many per second.
+    private readonly DispatcherTimer _historyTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+
     private void SaveHistory()
     {
+        if (!_historyTimer.IsEnabled) _historyTimer.Start();
+    }
+
+    /// <summary>Queues the write SaveHistory is waiting to make, if any.</summary>
+    private void FlushHistory()
+    {
+        if (!_historyTimer.IsEnabled) return;
+        _historyTimer.Stop();
         if (_historyWritable) QueueWrite(HistoryPath, _history.ToJson(), "convert history");
     }
 
@@ -1326,6 +1338,8 @@ public sealed partial class ConverterPage : Page
             ShowInfo(InfoBarSeverity.Informational, "Shutdown cancelled.");
             return;
         }
+        FlushHistory();
+        await _historySaving;
         try
         {
             // Fixed system path and fixed arguments; nothing from the user or the files reaches this command.

@@ -402,6 +402,7 @@ public sealed partial class ConverterPage : Page
                         item.InputSize = now!.Value.Size;
                         item.OutputSize = null;
                         item.SizeRatio = null;
+                        item.OriginalDeleted = false; // The file is there again, or the output took its name.
                         item.Summary = "";
                         item.Decision = "Changed since it was processed";
                         item.Status = ConvertStatus.Queued;

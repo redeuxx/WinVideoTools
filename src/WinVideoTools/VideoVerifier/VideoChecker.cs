@@ -19,13 +19,15 @@ public static partial class VideoChecker
     private const double ToleranceFraction = 0.02;
     private const int MaxLogLines = 200;
 
-    [GeneratedRegex(@"\[(error|fatal|panic)\]\s*(.*)$")]
+    // Only bracketed tags may come before the level, so a file name or title containing "[error]" is not an error.
+    [GeneratedRegex(@"^(?:\[[^\]]*\] )*\[(error|fatal|panic)\]\s*(.*)$")]
     private static partial Regex ErrorLine();
 
     [GeneratedRegex(@"\[warning\]")]
     private static partial Regex WarningLine();
 
-    [GeneratedRegex(@"Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)")]
+    // Anchored, so a title or comment tag containing "Duration: ..." is not read as the file's length.
+    [GeneratedRegex(@"^(?:\[info\])?\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)")]
     private static partial Regex DurationLine();
 
     [GeneratedRegex(@"^packet_obj_size -?\d+ invalid$")]

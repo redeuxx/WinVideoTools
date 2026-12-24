@@ -244,6 +244,10 @@ var info = PresetConverter.ParseInfo("""
   Stream #0:5(eng): Subtitle: subrip (srt)
   Stream #0:6: Video: mjpeg (Baseline), yuvj420p, 600x800 (attached pic)
 """);
+Check("length in a tag is ignored", PresetConverter.ParseInfo("""
+    comment         : Duration: 00:00:01.00
+  Duration: 00:00:03.00, start: 0.000000, bitrate: 1000 kb/s
+""").Duration == 3);
 Check("reads video size, ignores codec tags", info.Streams[0] is { Width: 3840, Height: 2160 } && info.Streams[1].Width == 0
     && PresetConverter.ParseInfo("  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv), 1920x1080 [SAR 1:1 DAR 16:9], 24 fps")
         .Streams[0] is { Width: 1920, Height: 1080 });

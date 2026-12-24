@@ -31,6 +31,8 @@ Truncate("ok.mp4", "trunc.mp4");
 Truncate("fast.mp4", "truncfast.mp4");
 Truncate("ok.mkv", "trunc.mkv");
 File.Copy(P("ok.mp4"), P("-weird name ü.mp4"));
+// Text in names and tags that looks like ffmpeg log output must not be read as such.
+Ffmpeg("-i", P("ok.mp4"), "-c", "copy", "-metadata", "title=[error] x", "-metadata", "comment=Duration: 01:00:00.00", P("odd [error] name.mp4"));
 // Repeated timestamps play fine but make the null muxer log errors; that must not fail the file.
 Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=30", "-vf", "setpts='if(between(N,60,90),60,N)/30/TB'",
        "-fps_mode", "passthrough", "-c:v", "libx264", P("dupts.mkv"));
@@ -54,6 +56,7 @@ Zero("bighole.mp4", 0.3, 0.6);
 var expected = new Dictionary<string, bool>
 {
     ["ok.mp4"] = true, ["fast.mp4"] = true, ["ok.mkv"] = true, ["-weird name ü.mp4"] = true,
+    ["odd [error] name.mp4"] = true,
     ["dupts.mkv"] = true, ["damaged.mkv"] = false, ["holed.mp4"] = true, ["bighole.mp4"] = false,
     ["trunc.mp4"] = false, ["truncfast.mp4"] = false, ["trunc.mkv"] = false,
 };

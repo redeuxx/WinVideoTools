@@ -75,7 +75,7 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
     private const int BorderLuma = 32;
     private const double BorderDarkFraction = 0.75;
 
-    [GeneratedRegex(@"Stream #\d+:\d+.*?: Video: (\w+).*?, (\d{2,5})x(\d{2,5})")]
+    [GeneratedRegex(@"^\s*Stream #\d+:\d+.*?: Video: (\w+).*?, (\d{2,5})x(\d{2,5})")]
     private static partial Regex VideoStreamLine();
 
     [GeneratedRegex(@", (\d+) kb/s")]

@@ -163,6 +163,8 @@ public sealed partial class SimilarVideosPage : Page
             return;
         }
         if (!await FfmpegPrompt.EnsureAsync(XamlRoot)) return;
+        // Something else may have started during that check.
+        if (_busy) return;
         var ffmpeg = Ffmpeg.ExePath;
 
         // Fingerprints are keyed by full path and checked against size and time, so they stay valid

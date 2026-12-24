@@ -84,6 +84,8 @@ public sealed partial class VideoVerifierPage : Page
             return;
         }
         if (!await FfmpegPrompt.EnsureAsync(XamlRoot)) return;
+        // Something else may have started during that check.
+        if (Busy) return;
 
         // Results are only reusable for the folder they came from; relative paths depend on it.
         refresh = refresh && string.Equals(folder, _scannedFolder, StringComparison.OrdinalIgnoreCase);

@@ -25,6 +25,12 @@ public static class Ffmpeg
     // Set when the bundled copy fails to run, so a freshly downloaded per-user copy takes over.
     private static bool _bundledBroken;
 
+    /// <summary>What <see cref="VerifyAsync"/> returns when there is no copy at all, rather than one that fails.</summary>
+    public const string NotInstalled = "ffmpeg is not installed.";
+
+    /// <summary>True once <see cref="VerifyAsync"/> has seen the current copy run.</summary>
+    public static bool Works { get; private set; }
+
     public static string ExePath => File.Exists(BundledPath) && !_bundledBroken ? BundledPath : UserCopyPath;
 
     public static bool IsInstalled => File.Exists(ExePath);
@@ -35,15 +41,22 @@ public static class Ffmpeg
     /// </summary>
     public static async Task<string?> VerifyAsync()
     {
+        var problem = await FindProblemAsync().ConfigureAwait(false);
+        Works = problem is null;
+        return problem;
+    }
+
+    private static async Task<string?> FindProblemAsync()
+    {
         string? bundledError = null;
         if (File.Exists(BundledPath))
         {
             bundledError = await ProbeAsync(BundledPath).ConfigureAwait(false);
+            _bundledBroken = bundledError is not null;
             if (bundledError is null) return null;
-            _bundledBroken = true;
         }
         if (File.Exists(UserCopyPath)) return await ProbeAsync(UserCopyPath).ConfigureAwait(false);
-        return bundledError ?? "ffmpeg is not installed.";
+        return bundledError ?? NotInstalled;
     }
 
     // Generous timeout: the first start of a large exe can be slow while antivirus scans it.
@@ -123,13 +136,15 @@ public static class Ffmpeg
                     throw new InvalidDataException("The downloaded ffmpeg archive failed its SHA-256 check, so it was not used.");
             }
 
+            // Extraction takes a few seconds and does not watch the token itself.
+            ct.ThrowIfCancellationRequested();
             // Only these two entries are read, and they are written to names chosen here, never to paths from the archive.
             using var zip = ZipFile.OpenRead(zipPath);
             var exe = zip.Entries.SingleOrDefault(e => e.FullName.EndsWith("/bin/ffmpeg.exe", StringComparison.Ordinal))
                       ?? throw new InvalidDataException("The ffmpeg archive does not contain bin/ffmpeg.exe.");
-            Extract(exe, Path.Combine(folder, "ffmpeg.exe"));
+            Extract(exe, Path.Combine(folder, "ffmpeg.exe"), ct);
             if (zip.Entries.FirstOrDefault(e => e.FullName.Count(c => c == '/') == 1 && e.Name == "LICENSE") is { } license)
-                Extract(license, Path.Combine(folder, "LICENSE.txt"));
+                Extract(license, Path.Combine(folder, "LICENSE.txt"), CancellationToken.None);
         }
         finally
         {
@@ -138,10 +153,18 @@ public static class Ffmpeg
     }
 
     // Write then swap, so a failure never leaves a half-written ffmpeg.exe that looks installed.
-    private static void Extract(ZipArchiveEntry entry, string dest)
+    private static void Extract(ZipArchiveEntry entry, string dest, CancellationToken ct)
     {
         var temp = dest + ".part";
-        entry.ExtractToFile(temp, overwrite: true);
-        File.Move(temp, dest, overwrite: true);
+        try
+        {
+            entry.ExtractToFile(temp, overwrite: true);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temp, dest, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 }

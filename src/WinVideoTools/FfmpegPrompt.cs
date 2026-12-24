@@ -6,24 +6,37 @@ namespace WinVideoTools;
 /// <summary>Asks before downloading ffmpeg when it is missing or broken, at startup and again when a tool needs it.</summary>
 public static class FfmpegPrompt
 {
-    private const string NotInstalled = "WinVideoTools uses ffmpeg to read and convert videos, and it is not installed.";
-
     private static bool _downloading;
+    private static Task<bool>? _ensuring;
 
     static FfmpegPrompt() => MainWindow.TrackActivity(() => _downloading ? "ffmpeg is downloading." : null);
 
-    /// <summary>Startup check: proves ffmpeg runs, and offers a fresh download when it does not.</summary>
-    public static async Task StartupCheckAsync(XamlRoot root)
+    /// <summary>
+    /// At startup and before a tool runs: true when ffmpeg is proven to run, possibly after the user agreed to download it.
+    /// A copy that exists but fails would make every file look broken. This can wait on the check, so callers must
+    /// make sure afterwards that nothing else started meanwhile.
+    /// </summary>
+    public static async Task<bool> EnsureAsync(XamlRoot root)
     {
-        if (await Ffmpeg.VerifyAsync() is not { } problem) return;
-        var reason = Ffmpeg.IsInstalled ? $"ffmpeg is installed but does not work:{Environment.NewLine}{problem}" : NotInstalled;
-        if (!await AskAndDownloadAsync(root, reason)) return;
-        if (await Ffmpeg.VerifyAsync() is { } still) await ShowErrorAsync(root, still);
+        if (Ffmpeg.Works && Ffmpeg.IsInstalled) return true;
+        // The startup check can still be running or asking when a tool is started; both then share its answer,
+        // as two sets of dialogs would collide.
+        if (_ensuring is { } running) return await running;
+        _ensuring = CheckAndOfferAsync(root);
+        try { return await _ensuring; }
+        finally { _ensuring = null; }
     }
 
-    /// <summary>Before a tool runs: true when ffmpeg is present, possibly after the user agreed to download it.</summary>
-    public static async Task<bool> EnsureAsync(XamlRoot root) =>
-        Ffmpeg.IsInstalled || await AskAndDownloadAsync(root, NotInstalled);
+    private static async Task<bool> CheckAndOfferAsync(XamlRoot root)
+    {
+        if (await Ffmpeg.VerifyAsync() is not { } problem) return true;
+        var reason = problem == Ffmpeg.NotInstalled ? "WinVideoTools uses ffmpeg to read and convert videos, and it is not installed."
+            : $"ffmpeg is installed but does not work:{Environment.NewLine}{problem}";
+        if (!await AskAndDownloadAsync(root, reason)) return false;
+        if (await Ffmpeg.VerifyAsync() is not { } still) return true;
+        await ShowErrorAsync(root, still);
+        return false;
+    }
 
     private static async Task<bool> AskAndDownloadAsync(XamlRoot root, string reason)
     {
@@ -101,7 +114,8 @@ public static class FfmpegPrompt
             await ShowErrorAsync(root, error);
             return false;
         }
-        return Ffmpeg.IsInstalled;
+        // Cancel can come too late to stop the download, but the tool that asked for it must not start.
+        return !cts.IsCancellationRequested && Ffmpeg.IsInstalled;
     }
 
     // Shown when a download or check ends, which can be while the exit question is open.

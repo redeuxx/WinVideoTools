@@ -77,7 +77,7 @@ public sealed partial class MainWindow : Window
         Nav.SelectedItem = Nav.MenuItems[0];
         // Every tool needs ffmpeg, so prove it runs at startup. Declining is fine: each tool asks again when used.
         if (Content is FrameworkElement root)
-            root.Loaded += async (_, _) => await FfmpegPrompt.StartupCheckAsync(root.XamlRoot);
+            root.Loaded += async (_, _) => await FfmpegPrompt.EnsureAsync(root.XamlRoot);
     }
 
     private void Nav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
@@ -120,11 +120,17 @@ public sealed partial class MainWindow : Window
         prompt.SetResult();
     }
 
+    /// <summary>Shows the window even when it is minimized.</summary>
+    public void BringToFront()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
+        Activate();
+    }
+
     private async Task<bool> ConfirmExitAsync(List<string> running)
     {
         // A close from the taskbar can arrive while minimized, where the question would go unseen.
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore();
-        Activate();
+        BringToFront();
         var root = Content.XamlRoot;
         // Only one dialog can be open at a time. A hidden question counts as cancelled; the ffmpeg download brings its progress back.
         CloseOpenDialog(root);

@@ -27,6 +27,41 @@ Check("nothing left after rejection", Directory.GetFiles(dir).Length == 0, strin
 ex = await Try(() => Ffmpeg.DownloadAsync(SmallUrl, new string('0', 64), 2, dir, null, CancellationToken.None));
 Check("oversized download is cut off", ex is InvalidDataException && ex.Message.Contains("larger"), ex?.Message ?? "no error");
 
+// A local server hands out a small archive, so a good download and a cancel during extraction can both be tried.
+using (var zipped = new MemoryStream())
+{
+    using (var zip = new System.IO.Compression.ZipArchive(zipped, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry("ffmpeg-x/bin/ffmpeg.exe").Open()) entry.Write("stub"u8);
+    var bytes = zipped.ToArray();
+    var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    var url = $"http://127.0.0.1:{((System.Net.IPEndPoint)listener.LocalEndpoint).Port}/";
+    async Task ServeOnceAsync()
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        await using var s = client.GetStream();
+        _ = await s.ReadAsync(new byte[4096]);
+        await s.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n"));
+        await s.WriteAsync(bytes);
+    }
+    var hash = Convert.ToHexString(SHA256.HashData(bytes));
+
+    var good = Path.Combine(dir, "good");
+    var serving = ServeOnceAsync();
+    ex = await Try(() => Ffmpeg.DownloadAsync(url, hash, bytes.Length, good, null, CancellationToken.None));
+    await serving;
+    Check("good archive is extracted, nothing else left", ex is null && Directory.GetFiles(good).Select(Path.GetFileName).SequenceEqual(["ffmpeg.exe"]), ex?.Message ?? "");
+
+    var late = Path.Combine(dir, "late");
+    using var cts = new CancellationTokenSource();
+    serving = ServeOnceAsync();
+    // Cancelled by the last progress report, once every byte has arrived.
+    ex = await Try(() => Ffmpeg.DownloadAsync(url, hash, bytes.Length, late, new CancelAtEnd(cts), cts.Token));
+    await serving;
+    Check("late cancel installs nothing", ex is OperationCanceledException && Directory.GetFiles(late).Length == 0, ex?.Message ?? "no error");
+    listener.Stop();
+}
+
 var fake = Path.Combine(dir, "fake.exe");
 File.WriteAllText(fake, "not a program");
 var probe = await Ffmpeg.ProbeAsync(fake);
@@ -52,3 +87,8 @@ if (args.Contains("--full"))
 
 Directory.Delete(dir, recursive: true);
 return failed;
+
+sealed class CancelAtEnd(CancellationTokenSource cts) : IProgress<double>
+{
+    public void Report(double value) { if (value >= 1) cts.Cancel(); }
+}

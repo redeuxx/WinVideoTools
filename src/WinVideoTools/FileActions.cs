@@ -49,7 +49,9 @@ public static class FileActions
     }
 
     /// <summary>Applies the action to each file off the UI thread. One failure does not stop the rest.</summary>
-    public static Task<(HashSet<string> Done, List<string> Errors)> ApplyAsync(FileAction action, IReadOnlyList<string> paths, string? target) =>
+    /// <param name="refuse">Asked off the UI thread just before each file; a reason it returns leaves that file alone and is reported.</param>
+    public static Task<(HashSet<string> Done, List<string> Errors)> ApplyAsync(FileAction action, IReadOnlyList<string> paths, string? target,
+        Func<string, string?>? refuse = null) =>
         Task.Run(() =>
         {
             var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +60,7 @@ public static class FileActions
             {
                 try
                 {
+                    if (refuse?.Invoke(path) is { } reason) throw new InvalidOperationException(reason);
                     switch (action)
                     {
                         case FileAction.Recycle: Recycle(path); break;

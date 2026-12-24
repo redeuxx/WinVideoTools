@@ -53,13 +53,32 @@ void Zero(string dst, double from, double to)
 Zero("holed.mp4", 0.5, 0.502);
 Zero("bighole.mp4", 0.3, 0.6);
 
+// The picture ends halfway while the sound goes on; with only the still last seconds under sound it is fine.
+Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=15:size=320x240:rate=30", "-f", "lavfi", "-i", "sine=duration=30", "-c:v", "libx264", "-c:a", "aac", P("halfpicture.mkv"));
+Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=27:size=320x240:rate=30", "-f", "lavfi", "-i", "sine=duration=30", "-c:v", "libx264", "-c:a", "aac", P("tail.mkv"));
+// A second sound track that runs longer sets the header's length, but is not decoded: flagged, not cut off.
+Ffmpeg("-f", "lavfi", "-i", "testsrc=duration=10:size=320x240:rate=30", "-f", "lavfi", "-i", "sine=duration=10", "-f", "lavfi", "-i", "sine=duration=20",
+       "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-c:a", "aac", P("long second track.mkv"));
+// Lost transport stream packets are only logged as warnings.
+Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=20:size=320x240:rate=25", "-c:v", "mpeg2video", P("full.ts"));
+void DropPackets(string dst, int every)
+{
+    var bytes = File.ReadAllBytes(P("full.ts"));
+    File.WriteAllBytes(P(dst), bytes.Chunk(188).Where((_, i) => i <= 50 || i % every != 0).SelectMany(x => x).ToArray());
+}
+DropPackets("lossy.ts", 1000);
+DropPackets("very lossy.ts", 20);
+
 var expected = new Dictionary<string, bool>
 {
     ["ok.mp4"] = true, ["fast.mp4"] = true, ["ok.mkv"] = true, ["-weird name ü.mp4"] = true,
     ["odd [error] name.mp4"] = true,
     ["dupts.mkv"] = true, ["damaged.mkv"] = false, ["holed.mp4"] = true, ["bighole.mp4"] = false,
     ["trunc.mp4"] = false, ["truncfast.mp4"] = false, ["trunc.mkv"] = false,
+    ["long second track.mkv"] = true, ["halfpicture.mkv"] = true, ["tail.mkv"] = true, ["lossy.ts"] = true, ["very lossy.ts"] = false,
 };
+// Of the valid ones above, those that must be flagged rather than plain green.
+HashSet<string> flagged = ["holed.mp4", "long second track.mkv", "halfpicture.mkv", "lossy.ts"];
 
 var failed = 0;
 
@@ -79,10 +98,21 @@ foreach (var (msg, minor) in new (string, bool)[]
 foreach (var (name, valid) in expected)
 {
     var r = await VideoChecker.CheckAsync(ffmpeg, P(name), 0.01, null, CancellationToken.None);
-    var ok = r.IsValid == valid;
+    var ok = r.IsValid == valid && r.HasMinorErrors == flagged.Contains(name);
     if (!ok) failed++;
-    Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name,-20} valid={r.IsValid}  {r.Summary}");
+    Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  {name,-20} valid={r.IsValid} flagged={r.HasMinorErrors}  {r.Summary}");
 }
+
+// A file that cannot be read gets no verdict.
+using (File.Open(P("ok.mkv"), FileMode.Open, FileAccess.Read, FileShare.None))
+    foreach (var name in (string[])["gone.mkv", "ok.mkv"])
+    {
+        var thrown = false;
+        try { await VideoChecker.CheckAsync(ffmpeg, P(name), 0.01, null, CancellationToken.None); }
+        catch (IOException) { thrown = true; }
+        if (!thrown) failed++;
+        Console.WriteLine($"{(thrown ? "PASS" : "FAIL")}  unreadable {name} is an error, not a verdict");
+    }
 
 Directory.Delete(dir, recursive: true);
 return failed;

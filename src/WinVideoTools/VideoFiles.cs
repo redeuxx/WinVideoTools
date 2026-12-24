@@ -88,6 +88,20 @@ public static class VideoFiles
     public static bool IsUnchanged(FileInfo file, long size, DateTime modifiedUtc) =>
         file.Length == size && file.LastWriteTimeUtc == modifiedUtc;
 
+    /// <summary>Whether the file is still there, unchanged since it was listed with this size and time.</summary>
+    public static bool IsStillThere(string path, long size, DateTime modifiedUtc)
+    {
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists && IsUnchanged(file, size, modifiedUtc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// A key that is the same for every path leading to one file: through a junction, a hard link, or a mapped drive and
     /// its share. The path itself when the drive reports no file ID or the file cannot be opened.

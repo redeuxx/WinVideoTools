@@ -15,6 +15,8 @@ public sealed partial class VideoVerifierPage : Page
     private int _valid, _invalid, _done;
     // Moving or deleting files; a scan is running while _cts is set. Either can run while the other does.
     private bool _acting;
+    // Many rows are being ticked at once, so the selection state updates once at the end.
+    private bool _bulkSelecting;
     // Files the current action is moving or deleting; the scan does not start on them meanwhile.
     private HashSet<VideoItem> _actingOn = [];
     private bool Busy => _cts is not null || _acting;
@@ -89,7 +91,8 @@ public sealed partial class VideoVerifierPage : Page
 
         // Results are only reusable for the folder they came from; relative paths depend on it.
         refresh = refresh && string.Equals(folder, _scannedFolder, StringComparison.OrdinalIgnoreCase);
-        var previous = refresh ? _items.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase) : [];
+        var kept = refresh ? _items.ToList() : [];
+        var previous = kept.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
         var selected = refresh
             ? Results.SelectedItems.OfType<VideoItem>().Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : [];
@@ -114,6 +117,14 @@ public sealed partial class VideoVerifierPage : Page
             var found = new Progress<int>(n => { if (listing) SummaryText.Text = $"Finding videos... {n:N0} found"; });
             List<FileInfo> files;
             try { files = await Task.Run(() => VideoFiles.Find(folder, recurse, ct, found), ct); }
+            catch
+            {
+                // Cancelled or failed before there was a new list, so a refresh goes back to the one it had.
+                foreach (var item in kept) _items.Add(item);
+                SyncView();
+                CountResults();
+                throw;
+            }
             finally
             {
                 listing = false;
@@ -123,7 +134,8 @@ public sealed partial class VideoVerifierPage : Page
             foreach (var f in files)
             {
                 var item = previous.TryGetValue(f.FullName, out var old)
-                           && old.Status is not (VideoStatus.Pending or VideoStatus.Checking)
+                           // A file that could not be checked is tried again.
+                           && old.Status is not (VideoStatus.Pending or VideoStatus.Checking or VideoStatus.Failed)
                            && VideoFiles.IsUnchanged(f, old.Size, old.ModifiedUtc)
                     ? old
                     : new VideoItem(f.FullName, Path.GetRelativePath(folder, f.FullName), f.Length, f.LastWriteTimeUtc);
@@ -131,11 +143,8 @@ public sealed partial class VideoVerifierPage : Page
             }
             SyncView();
             // Only rows in the list can be selected, so files hidden by the filter lose their selection.
-            foreach (var item in _view.Where(i => selected.Contains(i.Path))) Results.SelectedItems.Add(item);
-            _valid = _items.Count(i => i.IsValid);
-            _invalid = _items.Count(IsInvalid);
-            _done = _valid + _invalid;
-            OverallProgress.Maximum = Math.Max(1, _items.Count);
+            if (selected.Count > 0) SelectWhere(i => selected.Contains(i.Path));
+            CountResults();
             UpdateSummary();
 
             if (files.Count == 0)
@@ -278,6 +287,7 @@ public sealed partial class VideoVerifierPage : Page
 
     private void Results_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_bulkSelecting) return;
         // Show the file just ticked; with several ticked and none added, keep what is shown.
         var shown = e.AddedItems.OfType<VideoItem>().LastOrDefault()
                     ?? (Results.SelectedItems.Count == 1 ? Results.SelectedItems[0] as VideoItem : null);
@@ -315,7 +325,8 @@ public sealed partial class VideoVerifierPage : Page
 
     private void SelectValid_Click(object sender, RoutedEventArgs e) => SelectWhere(i => i.IsValid);
 
-    private void SelectInvalid_Click(object sender, RoutedEventArgs e) => SelectWhere(IsInvalid);
+    // Not the ones that could not be checked: nothing is known to be wrong with those.
+    private void SelectInvalid_Click(object sender, RoutedEventArgs e) => SelectWhere(i => i.Status == VideoStatus.Invalid);
 
     private void Clear_Click(object sender, RoutedEventArgs e) => SelectWhere(_ => false);
 
@@ -337,8 +348,16 @@ public sealed partial class VideoVerifierPage : Page
 
     private void SelectWhere(Func<VideoItem, bool> select)
     {
-        Results.SelectedItems.Clear();
-        foreach (var item in _view.Where(select)) Results.SelectedItems.Add(item);
+        _bulkSelecting = true;
+        try
+        {
+            Results.SelectedItems.Clear();
+            foreach (var item in _view.Where(select)) Results.SelectedItems.Add(item);
+        }
+        finally { _bulkSelecting = false; }
+        if (Results.SelectedItems.Count == 0) DetailsBox.Text = "";
+        else if (Results.SelectedItems.Count == 1 && Results.SelectedItems[0] is VideoItem only) ShowDetails(only);
+        UpdateSelection();
     }
 
     private void UpdateSelection()
@@ -396,7 +415,10 @@ public sealed partial class VideoVerifierPage : Page
         var valid = selected.Count(i => i.IsValid);
         var warning = action == FileAction.Move || valid == 0 ? null
             : $"{valid} of the selected files passed verification.";
-        if (!await FileActions.ConfirmAsync(XamlRoot, action, selected.Count, target, warning)) return;
+        var notChecked = selected.Count(i => i.Status is VideoStatus.Failed or VideoStatus.Pending);
+        var uncheckedWarning = action == FileAction.Move || notChecked == 0 ? null
+            : $"{notChecked} of the selected files could not be or have not been checked, so they may be fine.";
+        if (!await FileActions.ConfirmAsync(XamlRoot, action, selected.Count, target, warning, uncheckedWarning)) return;
         // The scan kept going while the dialog was open.
         if (selected.Any(i => i.IsChecking))
         {
@@ -407,15 +429,15 @@ public sealed partial class VideoVerifierPage : Page
         _acting = true;
         _actingOn = [.. selected];
         UpdateState();
-        var (done, errors) = await FileActions.ApplyAsync(action, selected.Select(i => i.Path).ToList(), target);
+        // A file converted or downloaded again since the scan is no longer the one that was judged.
+        var listed = selected.ToDictionary(i => i.Path, StringComparer.OrdinalIgnoreCase);
+        var (done, errors) = await FileActions.ApplyAsync(action, selected.Select(i => i.Path).ToList(), target, path =>
+            VideoFiles.IsStillThere(path, listed[path].Size, listed[path].ModifiedUtc) ? null : "changed or gone since the scan. Refresh first.");
         _actingOn = [];
         foreach (var item in selected.Where(i => done.Contains(i.Path))) _items.Remove(item);
         SyncView();
 
-        _valid = _items.Count(i => i.IsValid);
-        _invalid = _items.Count(IsInvalid);
-        _done = _valid + _invalid;
-        OverallProgress.Maximum = Math.Max(1, _items.Count);
+        CountResults();
         _acting = false;
         UpdateState();
         UpdateSummary();
@@ -474,6 +496,14 @@ public sealed partial class VideoVerifierPage : Page
         ExportButton.IsEnabled = ClearListButton.IsEnabled = !busy && _items.Count > 0;
         OverallProgress.Visibility = scanning ? Visibility.Visible : Visibility.Collapsed;
         UpdateSelection();
+    }
+
+    private void CountResults()
+    {
+        _valid = _items.Count(i => i.IsValid);
+        _invalid = _items.Count(IsInvalid);
+        _done = _valid + _invalid;
+        OverallProgress.Maximum = Math.Max(1, _items.Count);
     }
 
     private void UpdateSummary()

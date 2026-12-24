@@ -34,7 +34,7 @@ public sealed partial class VideoVerifierPage : Page
         ParallelBox.Value = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
         FileDrop.Attach(this, "Scan this folder", () => !Busy, OnDropAsync);
         MainWindow.TrackActivity(() => _cts is not null ? "Video Verifier is checking videos."
-            : _acting ?"Video Verifier is moving or deleting files." : null);
+            : _acting ? "Video Verifier is moving or deleting files." : null);
         // Kills the ffmpeg processes, which would otherwise outlive the app.
         MainWindow.Exiting += () => _cts?.Cancel();
     }

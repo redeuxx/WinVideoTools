@@ -4,10 +4,12 @@ using System.ComponentModel;
 
 namespace WinVideoTools.SimilarVideos;
 
-public sealed class DuplicateFile(string path, long size, VideoFingerprint fingerprint) : INotifyPropertyChanged
+public sealed class DuplicateFile(string path, long size, DateTime modifiedUtc, VideoFingerprint fingerprint) : INotifyPropertyChanged
 {
     public string Path { get; } = path;
+    // As listed by the scan, so an action can tell whether the file changed since.
     public long Size { get; } = size;
+    public DateTime ModifiedUtc { get; } = modifiedUtc;
     private readonly VideoFingerprint _fingerprint = fingerprint;
 
     public bool IsSelected
@@ -21,7 +23,6 @@ public sealed class DuplicateFile(string path, long size, VideoFingerprint finge
         }
     }
 
-    public long Pixels => (long)_fingerprint.Width * _fingerprint.Height;
     public double Duration => _fingerprint.Duration;
 
     public string Dimensions => $"{_fingerprint.Width}x{_fingerprint.Height}";
@@ -49,7 +50,7 @@ public sealed class DuplicateFile(string path, long size, VideoFingerprint finge
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-/// <summary>Files judged to be the same video, best copy (highest resolution, then smallest) first.</summary>
+/// <summary>Files judged to be the same video, best copy first (see <see cref="VideoFingerprint.BestFirst"/>).</summary>
 public sealed class DuplicateGroup(IEnumerable<DuplicateFile> files) : ObservableCollection<DuplicateFile>(files)
 {
     public string Header => $"{Count} similar files";

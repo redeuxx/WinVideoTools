@@ -278,17 +278,18 @@ public sealed partial class SimilarVideosPage : Page
             finally { OverallProgress.IsIndeterminate = false; }
             foreach (var indexes in groups)
             {
-                var members = indexes.Select(j => readable[j]).Select(i =>
+                var best = VideoFingerprint.BestFirst(indexes.Select(j => readable[j]).ToList(), i => prints[i]!, i => files[i].Length);
+                var members = best.Select(i =>
                 {
                     var path = files[i].FullName;
-                    var item = new DuplicateFile(path, files[i].Length, prints[i]!)
+                    var item = new DuplicateFile(path, files[i].Length, files[i].LastWriteTimeUtc, prints[i]!)
                     {
                         IsSelected = selected.Contains(path),
                     };
                     item.PropertyChanged += Item_PropertyChanged;
                     return item;
                 });
-                _groups.Add(new DuplicateGroup(members.OrderByDescending(f => f.Pixels).ThenBy(f => f.Size)));
+                _groups.Add(new DuplicateGroup(members));
             }
 
             var fileCount = _groups.Sum(g => g.Count);
@@ -373,7 +374,22 @@ public sealed partial class SimilarVideosPage : Page
         if (!await FileActions.ConfirmAsync(XamlRoot, action, selected.Count, target, warning)) return;
 
         SetBusy(true);
-        var (done, errors) = await FileActions.ApplyAsync(action, selected.Select(f => f.Path).ToList(), target);
+        // The results can be hours old. A file replaced since is no longer the copy that was compared, and one whose
+        // kept copies have all gone may be the only one left.
+        static bool StillThere(DuplicateFile f) => VideoFiles.IsStillThere(f.Path, f.Size, f.ModifiedUtc);
+        var keeping = new Dictionary<string, (DuplicateFile File, List<DuplicateFile> Kept)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in _groups)
+        {
+            var kept = group.Where(f => !f.IsSelected).ToList();
+            foreach (var file in group.Where(f => f.IsSelected)) keeping[file.Path] = (file, kept);
+        }
+        var (done, errors) = await FileActions.ApplyAsync(action, selected.Select(f => f.Path).ToList(), target, path =>
+        {
+            var (file, kept) = keeping[path];
+            if (!StillThere(file)) return "changed or gone since the scan. Refresh first.";
+            // With every copy selected there is none to look for, and the question said so.
+            return kept.Count == 0 || kept.Any(StillThere) ? null : "the copy to keep changed or is gone since the scan. Refresh first.";
+        });
 
         foreach (var file in selected.Where(f => done.Contains(f.Path)))
         {

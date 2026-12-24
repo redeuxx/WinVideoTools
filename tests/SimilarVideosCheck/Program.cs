@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using WinVideoTools;
 using WinVideoTools.SimilarVideos;
+using WinVideoTools.VideoVerifier;
 
 var ffmpeg = args.Length > 0 ? args[0] : "ffmpeg";
 var dir = Directory.CreateTempSubdirectory("similarcheck-").FullName;
@@ -122,6 +123,64 @@ Check(redrift.Covers(MatchMode.Both, 2) && ReferenceEquals(redrift.Timeline, pri
 var thorough = await VideoFingerprint.ComputeAsync(ffmpeg, P(names[0]), 2, MatchMode.Thorough, CancellationToken.None, prints[0]);
 Check(thorough.Covers(MatchMode.Both, VideoFingerprint.DefaultMaxDrift) && !thorough.Covers(MatchMode.Quick, 2),
       "Thorough keeps earlier bursts at their own drift");
+
+// BEST COPY
+// A cut off copy is smaller, claims its full length and still matches; it must never be the one kept.
+Ffmpeg("-i", P("a.mp4"), "-c", "copy", "-movflags", "+faststart", P("a fast.mp4"));
+var whole = File.ReadAllBytes(P("a fast.mp4"));
+File.WriteAllBytes(P("a cut.mp4"), whole[..(int)(whole.Length * 0.7)]);
+foreach (var mode in (MatchMode[])[MatchMode.Quick, MatchMode.Thorough])
+    Check((await VideoFingerprint.ComputeAsync(ffmpeg, P("a cut.mp4"), VideoFingerprint.DefaultMaxDrift, mode, CancellationToken.None)).Incomplete, $"{mode}: cut off copy noticed");
+var cut = await VideoFingerprint.ComputeAsync(ffmpeg, P("a cut.mp4"), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None);
+Check(cut.IsSimilarTo(prints[0], MatchMode.Quick), "cut off copy still matches the whole one");
+Check(prints.All(p => !p.Incomplete), "whole files are not taken for cut off");
+Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=60:size=320x180:rate=25", "-f", "lavfi", "-i", "sine=duration=66", "-c:v", "libx264", "-c:a", "aac", P("sound tail.mp4"));
+Ffmpeg("-i", P("sound tail.mp4"), "-map", "0:v", "-c", "copy", P("far keyframes.ts"));
+Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=60:size=320x180:rate=1/4", "-c:v", "libx264", P("slides.mp4"));
+Ffmpeg("-i", P("sound tail.mp4"), "-f", "lavfi", "-i", "sine=duration=90", "-map", "0:v", "-map", "0:a", "-map", "1", "-c:v", "copy", "-c:a", "aac", P("second sound.mkv"));
+foreach (var n in (string[])["sound tail.mp4", "far keyframes.ts", "slides.mp4", "second sound.mkv"])
+    Check(!(await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None)).Incomplete, $"{n} is not taken for cut off");
+var mkv = File.ReadAllBytes(P("a small.mkv"));
+File.WriteAllBytes(P("cut.mkv"), mkv[..(int)(mkv.Length * 0.7)]);
+Check((await VideoFingerprint.ComputeAsync(ffmpeg, P("cut.mkv"), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None)).Incomplete, "cut off MKV noticed");
+// Chapters are a track of their own, stored early, whose last entry lasts to the end and so survives the cut.
+File.WriteAllText(P("chapters.txt"), ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=10\ntitle=one\n[CHAPTER]\nTIMEBASE=1/1\nSTART=10\nEND=60\ntitle=two\n");
+Ffmpeg("-i", P("sound tail.mp4"), "-i", P("chapters.txt"), "-map_metadata", "1", "-t", "60", "-c", "copy", "-movflags", "+faststart", P("chaptered.mp4"));
+var chaptered = File.ReadAllBytes(P("chaptered.mp4"));
+File.WriteAllBytes(P("chaptered cut.mp4"), chaptered[..(chaptered.Length / 2)]);
+var pair = new List<(string Name, VideoFingerprint Print, long Size)>();
+foreach (var n in (string[])["chaptered cut.mp4", "chaptered.mp4"])
+    pair.Add((n, await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None), new FileInfo(P(n)).Length));
+Check(pair[0].Print.Incomplete && VideoFingerprint.BestFirst(pair, c => c.Print, c => c.Size)[0].Name == "chaptered.mp4", "cut off copy with chapters ranks below the whole one");
+Check(await VideoChecker.DataEndAsync(ffmpeg, P("chaptered cut.mp4"), "0", CancellationToken.None) > 55, "its chapters do reach the end");
+// Half the picture is gone but the sound runs to the end, so the file is not cut off, only worse.
+Ffmpeg("-t", "30", "-i", P("sound tail.mp4"), "-i", P("sound tail.mp4"), "-map", "0:v", "-map", "1:a", "-c", "copy", P("half picture.mp4"));
+var halves = new List<(string Name, VideoFingerprint Print, long Size)>();
+foreach (var n in (string[])["half picture.mp4", "sound tail.mp4", "slides.mp4"])
+    halves.Add((n, await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None), new FileInfo(P(n)).Length));
+Check(!halves[0].Print.Incomplete && Math.Abs(halves[0].Print.PictureEnd - 30) < 2, "picture that stops halfway noticed");
+Check(Math.Abs(halves[1].Print.PictureEnd - 60) < 2 && halves[2].Print.PictureEnd == halves[2].Print.Duration, "whole picture measured to its end");
+Check(halves[0].Size < halves[1].Size && VideoFingerprint.BestFirst(halves[..2], c => c.Print, c => c.Size)[0].Name == "sound tail.mp4", "copy missing half its picture ranks below the whole one");
+// The same whole picture under sound tails of different lengths, on either side of what counts as reaching the end.
+Ffmpeg("-i", P("sound tail.mp4"), "-t", "64.5", "-vf", "scale=160:90", "-c:v", "libx264", "-c:a", "aac", P("shorter tail.mp4"));
+var tails = new List<(string Name, VideoFingerprint Print, long Size)>();
+foreach (var n in (string[])["shorter tail.mp4", "sound tail.mp4"])
+    tails.Add((n, await VideoFingerprint.ComputeAsync(ffmpeg, P(n), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None), new FileInfo(P(n)).Length));
+Check(tails[0].Print.Duration > 64 && VideoFingerprint.BestFirst(tails, c => c.Print, c => c.Size)[0].Name == "sound tail.mp4", "sound tails do not outrank a sharper picture");
+VideoFingerprint Copy(double duration, int width, bool incomplete = false) => new(duration, width, width, "h264", []) { Incomplete = incomplete };
+string Best(params (string Name, VideoFingerprint Print, long Size)[] copies) =>
+    string.Join(" ", VideoFingerprint.BestFirst(copies, c => c.Print, c => c.Size).Select(c => c.Name));
+Check(Best(("cut", Copy(100, 900, true), 1), ("clip", Copy(20, 800), 2), ("big", Copy(100, 700), 9), ("small", Copy(99, 700), 5), ("cut ts", Copy(93, 700), 4), ("low", Copy(100, 300), 1))
+      == "small big low clip cut ts cut", "best copy: whole, full length, sharpest, then smallest");
+// Readable header, no video data at all.
+var header = whole[..(whole.AsSpan().IndexOf("mdat"u8) + 8)];
+File.WriteAllBytes(P("a header.mp4"), header);
+try
+{
+    await VideoFingerprint.ComputeAsync(ffmpeg, P("a header.mp4"), VideoFingerprint.DefaultMaxDrift, MatchMode.Quick, CancellationToken.None);
+    Check(false, "a file with no readable frames is an error");
+}
+catch (InvalidDataException) { Check(true, "a file with no readable frames is an error"); }
 
 // DETAILS
 Check(prints[0].Codec == "h264", "codec read from stream info");

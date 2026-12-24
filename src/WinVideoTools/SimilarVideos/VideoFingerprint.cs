@@ -38,6 +38,12 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
     /// <summary>Video stream bit rate in kb/s as the container reports it; 0 when it does not (MKV, WebM).</summary>
     public int VideoBitrate { get; init; }
 
+    /// <summary>Nothing decodes near the end the header claims, so this copy is probably cut off.</summary>
+    public bool Incomplete { get; init; }
+
+    /// <summary>Where the picture stops, in seconds. Before <see cref="Duration"/> when only the sound runs to the end.</summary>
+    public double PictureEnd { get; init; } = Duration;
+
     /// <summary>Keyframe hashes by time in seconds, for Thorough matching; null when not computed.</summary>
     public (double Time, ulong Hash)[]? Timeline { get; init; }
 
@@ -109,6 +115,8 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
         if (duration <= 0 || width == 0) throw new InvalidDataException("Could not read video duration or resolution.");
 
         const int frameSize = GrabSize * GrabSize;
+        var (incomplete, pictureEnd) = reuse is not null ? (reuse.Incomplete, reuse.PictureEnd)
+            : await FindEndAsync(ffmpegPath, file, duration, ct).ConfigureAwait(false);
         var samples = new List<ulong[]>(SampleCount);
         // Thorough needs no bursts, but keeps any earlier ones, with the drift they were taken at, for a later Quick scan.
         var keepBursts = mode == MatchMode.Thorough || reuse?.Covers(MatchMode.Quick, maxDrift) == true;
@@ -117,11 +125,13 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
             samples.AddRange(reuse?.Samples ?? []);
             maxDrift = reuse?.MaxDrift ?? maxDrift;
         }
+        var decoded = keepBursts;
+        var lastError = "";
         for (var i = 0; i < (keepBursts ? 0 : SampleCount); i++)
         {
             var start = Math.Max(0, duration * (i + 0.5) / SampleCount - maxDrift);
             // -ss before -i seeks by keyframe then decodes forward, so only a few seconds are read.
-            var (frames, _) = await RunFfmpegAsync(ffmpegPath,
+            var (frames, err) = await RunFfmpegAsync(ffmpegPath,
             [
                 "-loglevel", "error", "-ss", start.ToString("0.###", CultureInfo.InvariantCulture), "-i", "file:" + file,
                 "-map", "0:v:0", "-frames:v", ((int)Math.Ceiling(2 * maxDrift * BurstFps)).ToString(CultureInfo.InvariantCulture),
@@ -134,6 +144,15 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
                 .ToArray();
             // Kept even when empty (all flat frames), so sample i is the same moment in every fingerprint.
             samples.Add(burst);
+            decoded |= frames.Length >= frameSize;
+            if (err.Trim() is { Length: > 0 } e) lastError = e.Split('\n')[^1].Trim();
+        }
+        if (!decoded)
+        {
+            // Not one frame, not even a flat one: the file could not be read. Thrown, or left out in Both so the timeline
+            // can still match, rather than cached as a fingerprint that never matches anything.
+            if (mode == MatchMode.Quick) throw new InvalidDataException(lastError.Length > 0 ? lastError : "No frames decoded.");
+            samples.Clear();
         }
         var timeline = reuse?.Timeline;
         if (timeline is null && mode != MatchMode.Quick)
@@ -143,7 +162,43 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
             try { timeline = await TimelineAsync(ffmpegPath, file, ct).ConfigureAwait(false); }
             catch (InvalidDataException) when (mode == MatchMode.Both && samples.Count == SampleCount) { }
         }
-        return new VideoFingerprint(duration, width, height, codec, [.. samples]) { MaxDrift = maxDrift, VideoBitrate = bitrate, Timeline = timeline };
+        return new VideoFingerprint(duration, width, height, codec, [.. samples]) { MaxDrift = maxDrift, VideoBitrate = bitrate, Timeline = timeline, Incomplete = incomplete, PictureEnd = pictureEnd };
+    }
+
+    /// <summary>
+    /// Incomplete when the file holds nothing near the end its header claims. A cut off copy still claims its full length
+    /// and matches on what is left of it. So does a copy that lost part of its picture but kept the sound, which is why
+    /// the end of the picture is returned too.
+    /// </summary>
+    private static async Task<(bool Incomplete, double PictureEnd)> FindEndAsync(string ffmpegPath, string file, double duration, CancellationToken ct)
+    {
+        // A picture near the end settles it quickly for nearly every file.
+        var nearEnd = Math.Max(0, duration - Math.Max(2, duration * 0.02));
+        var (frame, _) = await RunFfmpegAsync(ffmpegPath,
+        [
+            "-loglevel", "error", "-ss", nearEnd.ToString("0.###", CultureInfo.InvariantCulture), "-i", "file:" + file,
+            "-map", "0:v:0", "-frames:v", "1", "-vf", $"scale={GrabSize}:{GrabSize},format=gray", "-f", "rawvideo", "pipe:1",
+        ], ct).ConfigureAwait(false);
+        if (frame.Length >= GrabSize * GrabSize) return (false, duration);
+
+        // A whole file can have none there: another track that outlasts the picture, keyframes too far apart to seek that
+        // close (transport streams), or a slideshow. So decode from further back, and if that also stops short, read
+        // through the picture and then the sound to see how far each really goes.
+        var enough = duration - Math.Max(5, duration * 0.02);
+        var start = Math.Max(0, duration - Math.Max(30, duration * 0.1));
+        var (progress, _) = await RunFfmpegAsync(ffmpegPath,
+        [
+            "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-ss", start.ToString("0.###", CultureInfo.InvariantCulture), "-i", "file:" + file,
+            "-map", "0:v:0", "-f", "null", "-",
+        ], ct).ConfigureAwait(false);
+        double picture = 0;
+        foreach (var line in Encoding.ASCII.GetString(progress).Split('\n'))
+            if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan("out_time_us=".Length).Trim(), out var us) && us > 0)
+                picture = Math.Max(picture, start + us / 1_000_000.0);
+        if (picture >= enough) return (false, Math.Min(picture, duration));
+        picture = Math.Max(picture, await VideoChecker.DataEndAsync(ffmpegPath, file, "0:v:0", ct).ConfigureAwait(false));
+        if (picture >= enough) return (false, Math.Min(picture, duration));
+        return (await VideoChecker.DataEndAsync(ffmpegPath, file, "0:a?", ct).ConfigureAwait(false) < enough, picture);
     }
 
     /// <summary>
@@ -247,6 +302,22 @@ public sealed partial record VideoFingerprint(double Duration, int Width, int He
     }
 
     private static double DurationTolerance(double longer) => Math.Max(MinDurationToleranceSeconds, longer * DurationToleranceFraction);
+
+    /// <summary>
+    /// Orders copies of one video best first: whole ones before cut off ones, full length before clips and shorter edits,
+    /// then the highest resolution, then the smallest file. The first is the copy "Select all but best copy" keeps.
+    /// </summary>
+    public static List<T> BestFirst<T>(IReadOnlyList<T> copies, Func<T, VideoFingerprint> print, Func<T, long> size)
+    {
+        var longest = copies.Where(c => !print(c).Incomplete).Select(c => print(c).PictureEnd).DefaultIfEmpty(0).Max();
+        return copies
+            .OrderBy(c => print(c).Incomplete)
+            // Tighter than for matching: a transport stream or AVI that was cut off reports its shortened length as if it were whole.
+            .ThenBy(c => longest - print(c).PictureEnd > Math.Max(2, longest * 0.02))
+            .ThenByDescending(c => (long)print(c).Width * print(c).Height)
+            .ThenBy(size)
+            .ToList();
+    }
 
     public bool IsSimilarTo(VideoFingerprint other, MatchMode mode) => mode switch
     {

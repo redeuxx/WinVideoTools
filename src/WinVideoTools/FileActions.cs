@@ -16,9 +16,10 @@ public static class FileActions
         return (await picker.PickSingleFolderAsync())?.Path;
     }
 
-    /// <summary>Asks before acting. Cancel is the default button, so a stray Enter does nothing.</summary>
+    /// <summary>Asks before acting. Cancel is the default button, so a stray Enter does nothing. Counts as cancelled while another dialog is open.</summary>
     public static async Task<bool> ConfirmAsync(XamlRoot root, FileAction action, int count, string? target, params string?[] warnings)
     {
+        if (MainWindow.IsDialogOpen(root)) return false;
         var files = count == 1 ? "1 file" : $"{count} files";
         string?[] lines = [action == FileAction.Delete ? "This cannot be undone." : null, .. warnings];
         var dialog = new ContentDialog

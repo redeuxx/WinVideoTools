@@ -42,6 +42,10 @@ public sealed partial class MainWindow : Window
             if (popup.Child is ContentDialog open) open.Hide();
     }
 
+    /// <summary>True while a dialog is showing. Check before asking something after a wait, such as a file picker, during which one may have opened.</summary>
+    public static bool IsDialogOpen(XamlRoot root) =>
+        VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.Child is ContentDialog);
+
     /// <summary>Registers a check that closing runs; a non-null result is shown in the exit question.</summary>
     public static void TrackActivity(Func<string?> describe) => Activities.Add(describe);
 

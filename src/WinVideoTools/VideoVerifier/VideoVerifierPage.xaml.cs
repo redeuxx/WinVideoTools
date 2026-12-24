@@ -23,6 +23,8 @@ public sealed partial class VideoVerifierPage : Page
     public VideoVerifierPage()
     {
         InitializeComponent();
+        // Declared in the page for its layout, but shown on its own: IsDialogOpen and CloseOpenDialog cannot see a dialog inside a page.
+        ((Panel)Content).Children.Remove(OptionsDialog);
         Results.ItemsSource = _view;
         FilterBox.ItemsSource = (string[])["All", "Valid", "Valid with errors", "Invalid", "Processing"];
         FilterBox.SelectedIndex = 0;
@@ -218,7 +220,12 @@ public sealed partial class VideoVerifierPage : Page
         UpdateSelection();
     }
 
-    private async void Options_Click(object sender, RoutedEventArgs e) => await OptionsDialog.ShowAsync();
+    private async void Options_Click(object sender, RoutedEventArgs e)
+    {
+        if (MainWindow.IsDialogOpen(XamlRoot)) return;
+        OptionsDialog.XamlRoot = XamlRoot;
+        await OptionsDialog.ShowAsync();
+    }
 
     private async void Export_Click(object sender, RoutedEventArgs e)
     {

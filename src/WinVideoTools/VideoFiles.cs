@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -22,7 +23,24 @@ public static class VideoFiles
     public static List<FileInfo> Find(string folder, bool recurse, CancellationToken ct, IProgress<int>? found = null)
     {
         int seen = 0, videos = 0;
-        return new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = recurse, IgnoreInaccessible = true })
+        folder = Path.GetFullPath(folder);
+        // Each junction or link target is entered once, so one that leads back into its own tree cannot loop.
+        var entered = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.TrimEndingDirectorySeparator(folder) };
+        try
+        {
+            if (LinkTarget(folder) is { } real) entered.Add(Path.TrimEndingDirectorySeparator(real));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Always so for a drive or share root. A folder that is really missing fails the listing below.
+        }
+        var files = new FileSystemEnumerable<FileInfo>(folder, (ref FileSystemEntry e) => (FileInfo)e.ToFileSystemInfo(),
+            new EnumerationOptions { RecurseSubdirectories = recurse, IgnoreInaccessible = true })
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry e) => !e.IsDirectory,
+            ShouldRecursePredicate = (ref FileSystemEntry e) => (e.Attributes & FileAttributes.ReparsePoint) == 0 || ShouldEnter(e.ToFullPath(), entered),
+        };
+        return files
             .Where(f =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -35,6 +53,36 @@ public static class VideoFiles
             .OrderBy(f => f.FullName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
+
+    private static bool ShouldEnter(string directory, HashSet<string> entered)
+    {
+        try
+        {
+            // A link that cannot be opened, such as one to itself or to a share that is gone, would fail the whole listing.
+            Directory.EnumerateFileSystemEntries(directory).GetEnumerator().Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        try
+        {
+            // Other reparse points, such as cloud folders, are ordinary folders here and have no target.
+            if (LinkTarget(directory) is not { } target) return true;
+            target = Path.TrimEndingDirectorySeparator(target);
+            // A drive mounted in this folder, with no letter of its own, is only known by this path.
+            if (target.Equals(directory, StringComparison.OrdinalIgnoreCase)) return true;
+            // A target above the link leads back to it and would list these files again, under longer paths.
+            return !(directory + "\\").StartsWith(target.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) && entered.Add(target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A drive mounted here can have no resolvable name.
+            return true;
+        }
+    }
+
+    private static string? LinkTarget(string directory) => Directory.ResolveLinkTarget(directory, returnFinalTarget: true)?.FullName;
 
     /// <summary>True when the file looks unchanged since it was listed with this size and time.</summary>
     public static bool IsUnchanged(FileInfo file, long size, DateTime modifiedUtc) =>

@@ -60,6 +60,10 @@ public sealed partial class ConverterPage : Page
     private ConvertStats _stats = new();
     // False when unreadable stats could not be set aside; saving would then overwrite them.
     private bool _statsWritable = true;
+    // Problems found while starting up, shown together once the previous session has loaded; its messages would replace them.
+    private readonly List<string> _startupWarnings = [];
+    // True from pressing Convert until its checks and questions are done, so a second press cannot start another run.
+    private bool _starting;
     // Non-null while paused; completing it lets the queue continue.
     private TaskCompletionSource? _resume;
     private readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -67,6 +71,8 @@ public sealed partial class ConverterPage : Page
     public ConverterPage()
     {
         InitializeComponent();
+        // Declared in the page for its layout, but shown on its own: IsDialogOpen and CloseOpenDialog cannot see a dialog inside a page.
+        ((Panel)Content).Children.Remove(OptionsDialog);
         Queue.ItemsSource = _view;
         FilterBox.ItemsSource = (string[])["All", .. Enum.GetNames<ConvertStatus>()];
         FilterBox.SelectedIndex = 0;
@@ -108,7 +114,7 @@ public sealed partial class ConverterPage : Page
         LoadStats();
         // Rescan opens up once the history has folders.
         SetBusy(false);
-        FileDrop.Attach(this, "Add to queue", () => _cts is null && !_adding, OnDropAsync);
+        FileDrop.Attach(this, "Add to queue", () => _restored && _cts is null && !_adding, OnDropAsync);
         RestoreOnStartup(settings);
     }
 
@@ -135,7 +141,11 @@ public sealed partial class ConverterPage : Page
     private async Task OnDropAsync(IReadOnlyList<string> folders, IReadOnlyList<string> files)
     {
         AddPaths(files.Select(f => new FileInfo(f)));
-        foreach (var folder in folders) await AddFolderAsync(folder);
+        List<string> failed = [];
+        foreach (var folder in folders)
+            if (await AddFolderAsync(folder) is null) failed.Add(folder);
+        // Each folder's message replaces the last, so failures are named again at the end.
+        if (folders.Count > 1 && failed.Count > 0) ShowInfo(InfoBarSeverity.Error, $"Could not scan: {Names(failed)}.");
     }
 
     // OUTPUT FOLDER
@@ -175,7 +185,12 @@ public sealed partial class ConverterPage : Page
         }
     }
 
-    private async void Options_Click(object sender, RoutedEventArgs e) => await OptionsDialog.ShowAsync();
+    private async void Options_Click(object sender, RoutedEventArgs e)
+    {
+        if (MainWindow.IsDialogOpen(XamlRoot)) return;
+        OptionsDialog.XamlRoot = XamlRoot;
+        await OptionsDialog.ShowAsync();
+    }
 
     private void Setting_Changed(object sender, RoutedEventArgs e)
     {
@@ -340,8 +355,8 @@ public sealed partial class ConverterPage : Page
         if (await FileActions.PickFolderAsync() is { } folder) await AddFolderAsync(folder);
     }
 
-    /// <returns>How many videos were queued, new or changed.</returns>
-    private async Task<int> AddFolderAsync(string folder, bool remember = true)
+    /// <returns>How many videos were queued, new or changed; null when the folder could not be listed, which is shown.</returns>
+    private async Task<int?> AddFolderAsync(string folder, bool remember = true)
     {
         if (remember)
         {
@@ -362,7 +377,7 @@ public sealed partial class ConverterPage : Page
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ShowInfo(InfoBarSeverity.Error, ex.Message);
-            return 0;
+            return null;
         }
         finally
         {
@@ -446,7 +461,7 @@ public sealed partial class ConverterPage : Page
     private async Task RescanAsync(List<string> folders)
     {
         int added = 0;
-        List<string> scanned = [];
+        List<string> scanned = [], failed = [];
         // Off the UI thread, as an offline share can take many seconds to answer.
         _adding = true;
         SetBusy(_cts is not null);
@@ -458,17 +473,23 @@ public sealed partial class ConverterPage : Page
         foreach (var folder in folders.Except(missing))
         {
             // Already remembered, and adding history folders to this list would blur the two rescan scopes.
-            added += await AddFolderAsync(folder, remember: false);
-            scanned.Add(folder);
+            if (await AddFolderAsync(folder, remember: false) is { } n)
+            {
+                added += n;
+                scanned.Add(folder);
+            }
+            else failed.Add(folder);
         }
 
-        // ponytail: names the first few; a list of hundreds would not fit the info bar.
-        static string Names(List<string> f) => string.Join(", ", f.Take(5)) + (f.Count > 5 ? $", and {f.Count - 5} more" : "");
         var message = added == 0 ? "No new or changed videos found." : $"Queued {added} new or changed video{(added == 1 ? "" : "s")}.";
         if (scanned.Count > 0) message += $" Scanned {scanned.Count} folder{(scanned.Count == 1 ? "" : "s")}: {Names(scanned)}.";
         if (missing.Count > 0) message += $" Not found: {Names(missing)}.";
-        ShowInfo(missing.Count > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational, message);
+        if (failed.Count > 0) message += $" Could not scan: {Names(failed)}.";
+        ShowInfo(missing.Count + failed.Count > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Informational, message);
     }
+
+    // Names the first few; a list of hundreds would not fit the info bar.
+    private static string Names(List<string> f) => string.Join(", ", f.Take(5)) + (f.Count > 5 ? $", and {f.Count - 5} more" : "");
 
     private void Remove_Click(object sender, RoutedEventArgs e)
     {
@@ -505,23 +526,30 @@ public sealed partial class ConverterPage : Page
             return;
         }
 
-        static IEnumerable<string> FilesOf(ConvertItem i) =>
-            new[] { i.HasOriginal ? i.Path : null, i.OutputPath }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        static List<string> FilesOf(ConvertItem i) =>
+            new[] { i.HasOriginal ? i.Path : null, i.OutputPath }.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var asked = items.Select(i => (Item: i, i.Status, Files: FilesOf(i))).ToList();
         var outputs = items.Count(i => i.OutputPath is { } o && !string.Equals(o, i.Path, StringComparison.OrdinalIgnoreCase));
-        if (!await FileActions.ConfirmAsync(XamlRoot, FileAction.Delete, items.Sum(i => FilesOf(i).Count()), null,
+        if (!await FileActions.ConfirmAsync(XamlRoot, FileAction.Delete, asked.Sum(a => a.Files.Count), null,
                 outputs == 0 ? null : $"Includes {outputs} converted output{(outputs == 1 ? "" : "s")}.",
                 converting == 0 ? null : "The file being converted is left alone."))
             return;
 
-        // The queue may have started one of these while the dialog was open.
+        // The queue may have started or even finished one of these while the dialog was open. Its files are no longer
+        // the ones agreed to: the output it just wrote can be the only copy left.
         // ponytail: a file the queue starts during the delete itself just fails to convert or to delete; nothing is lost.
-        items.RemoveAll(i => i.IsConverting);
-        var paths = items.SelectMany(FilesOf).ToList();
+        var overtaken = asked.RemoveAll(a => a.Item.Status != a.Status || !FilesOf(a.Item).SequenceEqual(a.Files));
+        var paths = asked.SelectMany(a => a.Files).ToList();
         var (done, errors) = await MainWindow.Track("Convert is deleting files.", FileActions.ApplyAsync(FileAction.Delete, paths, null));
-        ChangeItems(() => { foreach (var item in items.Where(i => FilesOf(i).All(done.Contains))) _items.Remove(item); });
+        ChangeItems(() => { foreach (var (item, _, files) in asked) if (files.All(done.Contains)) _items.Remove(item); });
         UpdateSummary();
 
         var (severity, message) = FileActions.Describe(FileAction.Delete, done.Count, errors);
+        if (overtaken > 0)
+        {
+            message += $" Left {overtaken} alone that the queue reached meanwhile.";
+            if (severity == InfoBarSeverity.Success) severity = InfoBarSeverity.Warning;
+        }
         ShowInfo(severity, message);
     }
 
@@ -650,6 +678,12 @@ public sealed partial class ConverterPage : Page
             SaveSettings();
             // Anything changed while the file was read is saved now.
             _restored = true;
+            if (_startupWarnings.Count > 0)
+            {
+                if (Info.IsOpen && !_startupWarnings.Contains(Info.Message)) _startupWarnings.Add(Info.Message);
+                ShowInfo(Info.IsOpen && Info.Severity == InfoBarSeverity.Error ? InfoBarSeverity.Error : InfoBarSeverity.Warning,
+                    string.Join(Environment.NewLine, _startupWarnings));
+            }
             SetBusy(_cts is not null);
             SessionChanged();
             // A reopened session matches its file, so only real changes rewrite it. A recovered list can be newer than
@@ -1170,12 +1204,23 @@ public sealed partial class ConverterPage : Page
 
     private async void Convert_Click(object sender, RoutedEventArgs e)
     {
-        if (_cts is not null || Preset is not { } preset) return;
+        if (_cts is not null || _starting) return;
+        _starting = true;
+        try { await ConvertAsync(); }
+        finally { _starting = false; }
+    }
+
+    private async Task ConvertAsync()
+    {
         if (!await FfmpegPrompt.EnsureAsync(XamlRoot)) return;
         var ffmpeg = Ffmpeg.ExePath;
         // Empty means next to each source.
         var outFolder = SameFolderBox.IsChecked == true ? "" : OutputBox.Text.Trim();
-        if (SameFolderBox.IsChecked != true && !Directory.Exists(outFolder))
+        // Off the UI thread, as the folder may be on a share that is slow to answer.
+        var folderFound = SameFolderBox.IsChecked == true || await Task.Run(() => Directory.Exists(outFolder));
+        // Adding files or changing the preset stays possible during the waits above.
+        if (_adding || Preset is not { } preset) return;
+        if (!folderFound)
         {
             ShowInfo(InfoBarSeverity.Error, outFolder.Length == 0
                 ? "Choose an output folder, or tick \"Save next to the source file\"."
@@ -1273,6 +1318,8 @@ public sealed partial class ConverterPage : Page
                 await RecordAsync(item);
                 OverallProgress.Value = (double)++done / pending.Count;
             }
+            // Cancel can come while the last file's originals and history are being dealt with.
+            ct.ThrowIfCancellationRequested();
             finished = true;
         }
         catch (OperationCanceledException)
@@ -1401,7 +1448,9 @@ public sealed partial class ConverterPage : Page
                 return;
             }
 
-            var output = PresetConverter.OutputPathFor(item.Path, outFolder, preset);
+            // File checks run off the UI thread, as either folder may be on a share that is slow to answer.
+            var (output, before) = await Task.Run(() =>
+                (PresetConverter.OutputPathFor(item.Path, outFolder, preset), ConvertHistory.Stat(new FileInfo(item.Path))));
             var result = await PresetConverter.ConvertAsync(ffmpeg, preset, item.Path, output,
                 new Progress<double>(p => item.Progress = p), c => command = c, ct);
             item.Summary = result.Success ? $"{Path.GetFileName(output)}: {result.Summary}" : result.Summary;
@@ -1410,17 +1459,27 @@ public sealed partial class ConverterPage : Page
             var fileDecision = "Original kept; no output written";
             if (result.Success)
             {
-                long inSize = new FileInfo(item.Path).Length, outSize = new FileInfo(output).Length;
                 item.OutputPath = output;
+                var original = output;
+                var (inSize, outSize, sourceGone, outputLeft) = (0L, 0L, false, false);
+                (fileDecision, output) = await Task.Run(() =>
+                {
+                    var after = new FileInfo(item.Path);
+                    (inSize, outSize) = (after.Length, new FileInfo(original).Length);
+                    // A source still being written, such as a running download, was only converted in part.
+                    var unchanged = before is { } b && ConvertHistory.Stat(after) == b;
+                    var ruled = PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize,
+                        deleteLarger, deleteOriginal, replaceOriginal, result.Verified && unchanged);
+                    // A renamed output now sits at the source path, so the source existing no longer means it was kept.
+                    sourceGone = ruled.Output != original || !File.Exists(item.Path);
+                    outputLeft = File.Exists(ruled.Output);
+                    return ruled;
+                });
                 item.InputSize = inSize;
                 item.OutputSize = outSize;
                 if (inSize > 0) item.SizeRatio = (double)outSize / inSize;
-                var original = output;
-                (fileDecision, output) = await Task.Run(() => PresetConverter.ApplySizeRules(item.Path, original, inSize, outSize,
-                    deleteLarger, deleteOriginal, replaceOriginal, result.Verified));
-                // A renamed output now sits at the source path, so the source existing no longer means it was kept.
-                item.OriginalDeleted = output != original || !File.Exists(item.Path);
-                item.OutputPath = File.Exists(output) ? output : null;
+                item.OriginalDeleted = sourceGone;
+                item.OutputPath = outputLeft ? output : null;
                 item.Summary = $"{Path.GetFileName(output)}: {result.Summary}";
             }
             item.Decision = string.Join("; ", [fileDecision, .. result.Notes]);
@@ -1435,8 +1494,9 @@ public sealed partial class ConverterPage : Page
         catch (Exception ex)
         {
             item.Summary = ex.Message;
-            item.Decision = "Original kept; no output written";
-            item.Details = command;
+            // With an output path set, the conversion worked and only comparing the two files afterwards failed.
+            item.Decision = item.OutputPath is null ? "Original kept; no output written" : "Output written, but it could not be compared with the original";
+            if (item.OutputPath is null) item.Details = command;
             item.Status = ConvertStatus.Failed;
         }
     }
@@ -1462,7 +1522,8 @@ public sealed partial class ConverterPage : Page
         DeleteLargerBox.IsEnabled = DeleteOriginalBox.IsEnabled = !busy && ReplaceOriginalBox.IsChecked != true;
         SkipHevc1080Box.IsEnabled = !busy && SkipHevcBox.IsChecked == true;
         SameFolderBox.IsEnabled = !busy;
-        FilesButton.IsEnabled = !busy && !_adding;
+        // Adding waits for the previous session, which is only restored into an empty list.
+        FilesButton.IsEnabled = !busy && !_adding && _restored;
         OutputBox.IsEnabled = BrowseOutputButton.IsEnabled = !busy && SameFolderBox.IsChecked != true;
         // Hidden by opacity, not collapsed, so it keeps its place in the toolbar; disabled, it takes no clicks or focus.
         RemoveButton.Opacity = DeleteSelectedButton.Opacity = Queue.SelectedItems.Count > 0 ? 1 : 0;
@@ -1475,7 +1536,7 @@ public sealed partial class ConverterPage : Page
         RescanAllItem.Text = $"Rescan all history folders ({allFolders})";
         RescanAllItem.IsEnabled = allFolders > 0;
         SaveSessionItem.IsEnabled = !_adding && _items.Count > 0;
-        LoadSessionItem.IsEnabled = !busy && !_adding;
+        LoadSessionItem.IsEnabled = !busy && !_adding && _restored;
         // Also runs while startup reads the previous session.
         OverallProgress.Visibility = busy || _adding || !_restored ? Visibility.Visible : Visibility.Collapsed;
         OverallProgress.IsIndeterminate = (_adding || !_restored) && !busy;
@@ -1508,6 +1569,8 @@ public sealed partial class ConverterPage : Page
 
     private async Task<bool> ConfirmAsync(string title, string body, string primary)
     {
+        // Only one dialog can be open; the shutdown countdown can appear while a file picker is up.
+        if (MainWindow.IsDialogOpen(XamlRoot)) return false;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -1523,6 +1586,7 @@ public sealed partial class ConverterPage : Page
     // Closes itself after 10 seconds unless a newer message has replaced it; errors stay until dismissed.
     private async void ShowInfo(InfoBarSeverity severity, string message)
     {
+        if (!_restored && severity == InfoBarSeverity.Warning) _startupWarnings.Add(message);
         Info.Severity = severity;
         Info.Message = message;
         Info.IsOpen = true;

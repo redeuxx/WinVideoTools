@@ -50,6 +50,31 @@ Check(VideoFiles.Identity(P(@"real\one.mkv")) != VideoFiles.Identity(P(@"real\tw
 Check(VideoFiles.Identity(P("gone.mkv")) == P("gone.mkv"), "an unreadable file is identified by its path");
 Directory.Delete(P("junction"));
 
+// LISTING
+Directory.CreateDirectory(P(@"tree\sub"));
+Directory.CreateDirectory(P("outside"));
+File.WriteAllText(P(@"tree\sub\one.mkv"), "x");
+File.WriteAllText(P(@"outside\two.mkv"), "x");
+foreach (var (link, to) in new[] { (@"tree\sub\back", "tree"), (@"tree\out", "outside"), (@"outside\self", "outside") })
+{
+    using var mk = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{P(link)}\" \"{P(to)}\"") { RedirectStandardOutput = true })!;
+    mk.WaitForExit();
+}
+var listed = VideoFiles.Find(P("tree"), recurse: true, CancellationToken.None).Select(f => Path.GetRelativePath(P("tree"), f.FullName)).ToList();
+Check(listed is [@"out\two.mkv", @"sub\one.mkv"], "junctions are followed once, never in a loop: " + string.Join(", ", listed));
+Check(VideoFiles.Find(P("tree"), recurse: false, CancellationToken.None).Count == 0, "subfolders are left out when not recursing");
+VideoFiles.Find(Path.GetPathRoot(dir)!, recurse: false, CancellationToken.None); // Throws when a drive root cannot be listed.
+Check(true, "a drive root can be listed");
+Directory.CreateDirectory(P("nowhere"));
+using (var mk = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{P(@"tree\dead")}\" \"{P("nowhere")}\"") { RedirectStandardOutput = true })!) mk.WaitForExit();
+Directory.Delete(P("nowhere"));
+Check(VideoFiles.Find(P("tree"), recurse: true, CancellationToken.None).Count == 2, "a link that leads nowhere is passed over");
+Directory.Delete(P(@"tree\dead"));
+using (var mk = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{P(@"tree\itself")}\" \"{P(@"tree\itself")}\"") { RedirectStandardOutput = true })!) mk.WaitForExit();
+Check(Directory.GetDirectories(P("tree")).Length == 3 && VideoFiles.Find(P("tree"), recurse: true, CancellationToken.None).Count == 2, "a link to itself is passed over");
+Directory.Delete(P(@"tree\itself"));
+foreach (var link in new[] { @"tree\sub\back", @"tree\out", @"outside\self" }) Directory.Delete(P(link));
+
 // GROUPING
 Ffmpeg("-f", "lavfi", "-i", "testsrc2=duration=30:size=640x360:rate=25", "-c:v", "libx264", P("a.mp4"));
 Ffmpeg("-i", P("a.mp4"), "-vf", "scale=320:180", "-c:v", "libx264", "-crf", "35", P("a small.mkv"));
